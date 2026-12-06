@@ -220,6 +220,11 @@ struct NowPlayingView: View {
 
     var body: some View {
         playerPresentation
+        .onChange(of: settings.ttmlReviewer) { _, _ in
+            player.reviewerChanged()
+            player.loadBackgroundVisuals()
+            pip.refreshFrame()
+        }
         .onChange(of: settings.showRomanization) { _, _ in player.settingsChanged() }
         .onChange(of: settings.romanizationBelow) { _, _ in player.settingsChanged() }
         .onChange(of: settings.simpleLyricsMode) { _, _ in player.settingsChanged() }
@@ -384,7 +389,7 @@ struct NowPlayingView: View {
 
     /// The experimental visualizer fills in for lyrics hidden by the user's choice.
     private var showVisualizer: Bool {
-        CoverVisualizer.isSupported && !tvMode && !artworkCanvasActive && backgroundMotionArtwork == nil
+        !settings.ttmlReviewer && CoverVisualizer.isSupported && !tvMode && !artworkCanvasActive && backgroundMotionArtwork == nil
             && ((bigArtworkShown && settings.artworkBackground == ArtworkBackground.nebula.rawValue)
                 || (lyricsHidden && settings.hiddenLyricsView == HiddenLyricsView.visualizer.rawValue))
     }
@@ -396,11 +401,11 @@ struct NowPlayingView: View {
     }
 
     private var artworkCanvasActive: Bool {
-        bigArtworkShown && settings.artworkCanvas && RemoteConfig.shared.values.canvas && player.canvasURL != nil
+        !settings.ttmlReviewer && bigArtworkShown && settings.artworkCanvas && RemoteConfig.shared.values.canvas && player.canvasURL != nil
     }
 
     private var backgroundMotionArtwork: URL? {
-        guard settings.motionArtwork, !tvMode, let url = player.motionArtworkURL else { return nil }
+        guard !settings.ttmlReviewer, settings.motionArtwork, !tvMode, let url = player.motionArtworkURL else { return nil }
         let canvasShown = artworkCanvasActive || (settings.showCanvas && settings.dynamicBackground && player.canvasURL != nil)
         if canvasShown && settings.preferCanvas { return nil }
         if bigArtworkShown { return settings.motionArtworkStage ? url : nil }
@@ -715,7 +720,7 @@ struct NowPlayingView: View {
                 }
                 .background(.white.opacity(0.1))
             }
-            if settings.motionArtwork, (!bigArtworkShown || backgroundMotionArtwork == nil), !artworkCanvasActive,
+            if !settings.ttmlReviewer, settings.motionArtwork, (!bigArtworkShown || backgroundMotionArtwork == nil), !artworkCanvasActive,
                scenePhase == .active, !reduced, let url = player.motionArtworkURL {
                 GeometryReader { geometry in
                     CanvasVideoView(url: url, playing: player.isPlaying)
@@ -741,11 +746,13 @@ struct NowPlayingView: View {
                         Label(String(localized: "Трек"), systemImage: "music.note.list")
                     }
                 }
-                Button {
-                    settings.translateLyrics.toggle()
-                } label: {
-                    Label(settings.translateLyrics ? String(localized: "Без перевода") : String(localized: "Перевод"),
-                          systemImage: "character.bubble")
+                if !settings.ttmlReviewer {
+                    Button {
+                        settings.translateLyrics.toggle()
+                    } label: {
+                        Label(settings.translateLyrics ? String(localized: "Без перевода") : String(localized: "Перевод"),
+                              systemImage: "character.bubble")
+                    }
                 }
                 if LyricsPictureInPicture.isSupported {
                     Button {
@@ -949,25 +956,41 @@ struct NowPlayingView: View {
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if settings.showUpNext, player.supportsSpotifyFeatures, let next = player.nextTrack {
+                    if settings.effectiveUpNext, player.supportsSpotifyFeatures, scenePhase == .active {
                         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                             let remaining = (player.track?.duration ?? 0) - player.playbackPosition()
-                            let visible = player.isPlaying && !player.repeatsTrack && remaining > 0 && remaining <= 30
-                            if visible {
+                            let eligible = player.isPlaying && !player.repeatsTrack && remaining > 0 && remaining <= 30
+                            if eligible, let next = player.nextTrack {
                                 nextUpCard(next)
                                     .padding(.leading, horizontalPadding)
                                     .padding(.bottom, footerInset + 8)
                             }
                             Color.clear.frame(width: 0, height: 0)
-                                .onChange(of: visible, initial: true) { _, show in upNextHeight = show ? 58 : 0 }
+                                .onChange(of: eligible && player.nextTrack != nil, initial: true) { _, show in
+                                    upNextHeight = show ? 58 : 0
+                                }
+                                .task(id: eligible ? player.track?.id : nil) {
+                                    guard eligible else { return }
+                                    await refreshUpNext()
+                                }
                         }
                     }
                 }
-                .onChange(of: player.nextTrack, initial: true) { _, next in
-                    if next == nil { upNextHeight = 0 }
-                }
-                .onChange(of: settings.showUpNext) { _, show in if !show { upNextHeight = 0 } }
+                .onChange(of: settings.effectiveUpNext) { _, show in if !show { upNextHeight = 0 } }
+                .onChange(of: scenePhase) { _, phase in if phase != .active { upNextHeight = 0 } }
                 .onDisappear { upNextHeight = 0 }
+        }
+    }
+
+    private func refreshUpNext() async {
+        while !Task.isCancelled {
+            do {
+                _ = try await player.upcomingTracks()
+                try await Task.sleep(for: .seconds(10))
+            } catch {
+                // Leave the last successful queue in place if offline or rate limited.
+                return
+            }
         }
     }
 
@@ -1013,7 +1036,7 @@ struct NowPlayingView: View {
             let lineFont: CGFloat = isLandscape ? 20 : 24
             // Room for two lines and a backing vocal or a translation under the cover; with
             // translations under the lines, a little more for the backing vocal's own.
-            let translated = settings.translateLyrics && !settings.translationReplaces
+            let translated = settings.effectiveTranslation && !settings.translationReplaces
             let lineHeight: CGFloat = lyrics == nil ? 0 : lineFont * (translated ? 5.2 : 4.4)
             let gap: CGFloat = lyrics == nil ? 0 : 20
             let side = max(0, min(geometry.size.width - margin * 2, freeHeight - margin * 2 - lineHeight - gap, 720))
@@ -1078,7 +1101,7 @@ struct NowPlayingView: View {
             LyricsView(
                 lyrics: lyrics, player: player, settings: settings,
                 topInset: topInset, bottomInset: bottomInset,
-                horizontalPadding: horizontalPadding, reduced: reduced, fontScale: lyricFontScale,
+                horizontalPadding: horizontalPadding, reduced: reduced, fontScale: lyricFontScale, wideBloom: isLandscape,
                 onInteraction: { showChrome() },
                 onBackgroundTap: { toggleChrome() },
                 tapSeeks: chromeVisible || lyricsOnly,

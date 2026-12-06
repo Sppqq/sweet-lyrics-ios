@@ -77,13 +77,14 @@ struct GradientAlpha: Equatable {
 
 /// The glow shadows of Spicy Lyrics, per element kind (`--text-shadow-*` in LyricsAnimator.ts).
 enum GlowKind {
-    case syllable, letter, dot, line
+    case syllable, letter, springLetter, dot, line
 
     /// CSS blur radius is ~2σ; SwiftUI's shadow radius is closer to σ.
     func radius(_ glow: Double) -> CGFloat {
         switch self {
         case .syllable: return (4 + 2 * glow) / 2
         case .letter: return (4 + 12 * glow) / 2
+        case .springLetter: return (4 + 8 * glow) / 2
         case .dot: return (4 + 6 * glow) / 2
         case .line: return (4 + 8 * glow) / 2
         }
@@ -94,6 +95,7 @@ enum GlowKind {
         switch self {
         case .syllable: value = glow * 0.35
         case .letter: value = glow * 1.85
+        case .springLetter: value = glow * 0.8
         case .dot: value = glow * 0.9
         case .line: value = glow * 0.5
         }
@@ -288,7 +290,7 @@ private struct WordFlowView: View {
                     if let l = item.letter, let letters = words[item.w].syllables[item.s].letters {
                         GlyphView(text: letters[l].text, visual: letterVisual(item, l),
                                   fontSize: fontSize, font: font, alpha: alpha, fade: typography.fillFade,
-                                  glowKind: .letter, glowScale: typography.glowScale)
+                                  glowKind: typography.simple ? .letter : .springLetter, glowScale: typography.glowScale)
                     } else {
                         GlyphView(text: words[item.w].syllables[item.s].text, visual: visual(item).glyph,
                                   fontSize: fontSize, font: font, alpha: alpha, fade: typography.fillFade,

@@ -73,7 +73,7 @@ private enum TranslationJob {
 
     /// Unique texts of the lines that are not already in the target language.
     static func pendingTexts(_ player: PlayerModel, _ settings: AppSettings) -> [String] {
-        guard settings.translateLyrics, case .loaded(let lyrics) = player.lyricsState else { return [] }
+        guard settings.effectiveTranslation, case .loaded(let lyrics) = player.lyricsState else { return [] }
         let texts = Set(lyrics.lines
             // Backing vocals are lines of their own and get translated too.
             .filter { !$0.isInterlude }
@@ -138,7 +138,7 @@ private struct TranslationDriver: ViewModifier {
 
     /// Changes whenever there is something new to translate.
     private var key: String {
-        "\(settings.translateLyrics)|\(settings.translationReplaces)|\(settings.translationLanguage)|\(settings.provider.rawValue)|\(player.documentRevision)"
+        "\(settings.effectiveTranslation)|\(settings.translationReplaces)|\(settings.translationLanguage)|\(settings.provider.rawValue)|\(player.documentRevision)"
     }
 
     func body(content: Content) -> some View {
@@ -196,7 +196,7 @@ private struct OnlineTranslationDriver: ViewModifier {
     let settings: AppSettings
 
     private var key: String {
-        "\(settings.translateLyrics)|\(settings.translationReplaces)|\(settings.translationLanguage)|\(settings.provider.rawValue)|\(settings.deeplKey.hashValue)|\(player.documentRevision)"
+        "\(settings.effectiveTranslation)|\(settings.translationReplaces)|\(settings.translationLanguage)|\(settings.provider.rawValue)|\(settings.deeplKey.hashValue)|\(player.documentRevision)"
     }
 
     func body(content: Content) -> some View {
@@ -205,7 +205,7 @@ private struct OnlineTranslationDriver: ViewModifier {
 
     private func run() async {
         let provider = settings.provider
-        guard settings.translateLyrics, provider.isOnline else { return }
+        guard settings.effectiveTranslation, provider.isOnline else { return }
         let texts = TranslationJob.pendingTexts(player, settings)
         let source = TranslationJob.sourceLanguage(of: texts)
         if TranslationJob.nothingToDo(texts, source: source, settings) {

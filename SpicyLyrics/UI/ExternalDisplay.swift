@@ -219,7 +219,7 @@ struct ExternalLyricsView: View {
 
     @ViewBuilder
     private var background: some View {
-        switch TVBackground(rawValue: settings.tvBackground) ?? .cover {
+        switch settings.ttmlReviewer ? .black : (TVBackground(rawValue: settings.tvBackground) ?? .cover) {
         case .cover:
             DynamicBackground(
                 image: settings.dynamicBackground ? player.backgroundArtwork : nil,
@@ -271,9 +271,9 @@ struct ExternalLyricsView: View {
         return LyricsView(
             lyrics: lyrics, player: player, settings: settings,
             horizontalPadding: padding, reduced: reduced,
-            fontScale: size / CGFloat(AppSettings.defaultFontSize),
+            fontScale: size / CGFloat(AppSettings.defaultFontSize), wideBloom: true,
             tapSeeks: false,
-            clockOffset: settings.tvOffsetMs / 1000
+            clockOffset: settings.ttmlReviewer ? 0 : settings.tvOffsetMs / 1000
         )
         .id(player.lyricsRevision)
         .frame(width: width + padding * 2, height: layout.size.height)

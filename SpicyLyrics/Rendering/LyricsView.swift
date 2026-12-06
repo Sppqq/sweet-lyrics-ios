@@ -16,6 +16,7 @@ struct LyricsView: View {
     var reduced = false
     /// Bigger lyrics on wide screens (iPad), like the extension's `7cqw` font size.
     var fontScale: CGFloat = 1
+    var wideBloom = false
     /// Any touch or scroll on the lyrics (shows the controls again).
     var onInteraction: () -> Void = {}
     /// A tap on empty space between lines (toggles the controls).
@@ -52,10 +53,11 @@ struct LyricsView: View {
     @State private var menuTick = 0
     /// "Что это значит?" from the line's menu.
     @State private var explainRequest: ExplainRequest?
+    @State private var showsLoadStats = false
 
     init(lyrics: PreparedLyrics, player: PlayerModel, settings: AppSettings,
          topInset: CGFloat = 0, bottomInset: CGFloat = 0, horizontalPadding: CGFloat = 24,
-         reduced: Bool = false, fontScale: CGFloat = 1,
+         reduced: Bool = false, fontScale: CGFloat = 1, wideBloom: Bool = false,
          onInteraction: @escaping () -> Void = {}, onBackgroundTap: @escaping () -> Void = {},
          tapSeeks: Bool = true, clockOffset: Double = 0, lowFrameRate: Bool = false) {
         self.lyrics = lyrics
@@ -66,34 +68,38 @@ struct LyricsView: View {
         self.horizontalPadding = horizontalPadding
         self.reduced = reduced
         self.fontScale = fontScale
+        self.wideBloom = wideBloom
         self.onInteraction = onInteraction
         self.onBackgroundTap = onBackgroundTap
         self.tapSeeks = tapSeeks
         self.clockOffset = clockOffset
         self.lowFrameRate = lowFrameRate
-        _animator = State(initialValue: LyricsAnimator(lyrics: lyrics, simple: settings.simpleLyricsMode,
-                                                       minimal: settings.minimalLyricsMode,
-                                                       refreshed: settings.refreshedSimpleLyrics))
+        _animator = State(initialValue: LyricsAnimator(lyrics: lyrics, simple: settings.effectiveSimpleLyrics,
+                                                       minimal: settings.effectiveMinimalLyrics,
+                                                       refreshed: settings.effectiveBloom))
     }
 
     private var animatorOptions: LyricsAnimator.Options {
         LyricsAnimator.Options(keepOverlapping: settings.keepOverlappingLines,
                                // Only in the refreshed layout (6.4.70); it animates the same with
                                // reduced motion on.
-                               popOut: settings.backgroundLinePop && settings.simpleLyricsMode
-                                   && settings.refreshedSimpleLyrics)
+                               popOut: settings.backgroundLinePop && settings.effectiveSimpleLyrics
+                                   && settings.effectiveBloom)
     }
 
     /// Always the animator's copy, so line indices and visuals can never disagree.
     private var shown: PreparedLyrics { animator.lyrics }
 
     private func typography(width: CGFloat) -> LyricsTypography {
-        LyricsTypography(
-            fontSize: clamp(CGFloat(settings.fontSize) * pinchScale, AppSettings.fontRange.lowerBound,
-                            AppSettings.fontRange.upperBound) * fontScale,
+        let baseSize = clamp(CGFloat(settings.fontSize) * pinchScale, AppSettings.fontRange.lowerBound,
+                             AppSettings.fontRange.upperBound) * fontScale
+        let scale = wideBloom && settings.largerBloomInLandscape && animator.refreshed
+            ? clamp(width / 440, 1, 1.65) : 1
+        return LyricsTypography(
+            fontSize: baseSize * scale,
             cqw: max(width, 1) / 100,
-            hasDuets: settings.duetLinePadding && shown.lines.contains(where: \.oppositeAligned),
-            simple: settings.simpleLyricsMode,
+            hasDuets: (settings.ttmlReviewer || settings.duetLinePadding) && shown.lines.contains(where: \.oppositeAligned),
+            simple: settings.effectiveSimpleLyrics,
             centered: settings.centerLyrics,
             font: LyricsFontChoice(stored: settings.lyricsFont),
             blurScale: CGFloat(settings.blurStrength),
@@ -107,12 +113,13 @@ struct LyricsView: View {
         )
     }
 
-    /// Spicy Lyrics centres the active line in the visible lyrics, 30 px above the middle
-    /// (`ScrollTo(..., "Center")` with a 30 px padding). The setting moves it up or down.
+    /// Like Spicy Lyrics' Center scroll, lift the active line above the user's anchor.
+    /// Keep a smaller lift on short viewports so the previous line can still fit.
     private func anchor(height: CGFloat) -> UnitPoint {
         let visible = max(height - topInset - bottomInset, 1)
         let spot = topInset + visible * CGFloat(clamp(settings.activeLinePosition, 0.2, 0.8))
-        return UnitPoint(x: 0.5, y: clamp((spot - 30) / max(height, 1), 0.1, 0.9))
+        let lift = clamp(visible * 0.1, 30, 60)
+        return UnitPoint(x: 0.5, y: clamp((spot - lift) / max(height, 1), 0.1, 0.9))
     }
 
     /// The virtualizer's glide: a critically damped 1 Hz spring (`SMOOTH_SCROLL_FREQUENCY/DAMPING`),
@@ -156,7 +163,7 @@ struct LyricsView: View {
                     let position = player.position(at: now) + clockOffset
                     let scrollFocus = shown.kind == .static && settings.scrollUnsynced
                         ? unsyncedFocus(at: position)
-                        : settings.earlyScroll && shown.kind != .static && !animator.lyrics.lines.isEmpty
+                        : !settings.ttmlReviewer && settings.earlyScroll && shown.kind != .static && !animator.lyrics.lines.isEmpty
                         ? LyricsAnimator.focus(in: animator.lyrics.lines,
                                                at: player.position(at: now) + clockOffset + settings.earlyScrollMs / 1000)
                         : focus
@@ -165,7 +172,7 @@ struct LyricsView: View {
                     let focusVisible = focusFrame.map { $0.maxY > topInset && $0.minY < geometry.size.height - bottomInset } ?? false
 
                     let _ = culling.sync(CullingKey(typography: typography, topInset: topInset, bottomInset: bottomInset,
-                                                    translated: settings.translateLyrics && !settings.translationReplaces
+                                                    translated: settings.effectiveTranslation && !settings.translationReplaces
                                                         ? player.translations.count : -1))
                     // No spacing of its own: each row brings the gap above it (see `ownsGap`).
                     ScrollView(.vertical, showsIndicators: false) {
@@ -178,9 +185,12 @@ struct LyricsView: View {
                             if !pinned {
                                 LyricsCreditsView(lyrics: shown, lyricSize: typography.fontSize,
                                                   refined: settings.refinedCredits,
-                                                  followLastLine: settings.creditsFollowLastLine && !settings.centerLyrics,
+                                                  followLastLine: !settings.ttmlReviewer && settings.creditsFollowLastLine && !settings.centerLyrics,
                                                   allSung: shown.kind == .static || position >= (shown.lines.last?.end ?? 0))
                                     .padding(.top, typography.lineSpacing)
+                            }
+                            if settings.showLyricsLoadStats, let stats = player.lyricsLoadStats {
+                                loadStatsButton(stats)
                             }
                         }
                         .padding(.horizontal, horizontalPadding)
@@ -199,7 +209,7 @@ struct LyricsView: View {
                             // After a seek or a gap (back from the background or PiP) jump to the
                             // line: gliding across half the song would show it was ever behind.
                             // Smooth Scrolling off: the lyrics jump to the line, like the extension's default.
-                            if animator.snapped || !settings.smoothScrolling {
+                            if animator.snapped || settings.ttmlReviewer || !settings.smoothScrolling {
                                 proxy.scrollTo(newFocus, anchor: anchor)
                             } else {
                                 withAnimation(scrollAnimation) {
@@ -327,11 +337,30 @@ struct LyricsView: View {
             held = HeldLine(line: words[n], frame: frame)
         }
         #endif
+        .sheet(isPresented: $showsLoadStats) {
+            if let stats = player.lyricsLoadStats { LyricsLoadStatsView(stats: stats) }
+        }
         .sheet(item: $explainRequest) { request in
             LineExplanationView(request: request)
                 .environment(player)
                 .environment(settings)
         }
+    }
+
+    private func loadStatsButton(_ stats: LyricsLoadStats) -> some View {
+        Button {
+            showsLoadStats = true
+        } label: {
+            let time = (stats.elapsed * 1000).formatted(.number.precision(.fractionLength(0)))
+            let detail = ([stats.source, String(localized: "\(time) мс")] + (stats.region.map { [$0] } ?? []))
+                .joined(separator: " · ")
+            Label(detail, systemImage: "timer")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white.opacity(0.75))
+                .padding(.vertical, 10)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(String(localized: "Открыть статистику загрузки текста"))
     }
 
     private func unsyncedFocus(at position: Double) -> Int {
@@ -395,7 +424,7 @@ extension LyricsView {
                 LyricLineView(line: line, visual: visual, typography: typography,
                               translation: [
                                   line.romanization,
-                                  settings.translateLyrics && !settings.translationReplaces ? player.translations[line.sourceText] : nil
+                                  settings.effectiveTranslation && !settings.translationReplaces ? player.translations[line.sourceText] : nil
                               ].compactMap { $0 }.joined(separator: "\n").nilIfBlank,
                               ownsGap: true)
                     .equatable()
@@ -454,7 +483,7 @@ extension LyricsView {
     private static let seekFadeCompensation: Double = 0.3
 
     private func seekTarget(_ line: PreparedLine) -> Double {
-        let lead = settings.seekFadeCompensation ? Self.seekFadeCompensation : 0
+        let lead = !settings.ttmlReviewer && settings.seekFadeCompensation ? Self.seekFadeCompensation : 0
         return max(0, line.start - lead - player.lyricsTimingOffset + player.appliedOutputLatency)
     }
 

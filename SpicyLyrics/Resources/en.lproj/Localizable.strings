@@ -686,3 +686,26 @@
 "Ровно спетые" = "Steadily sung";
 "Протяжные" = "Held words";
 "Сохранять темп слогов" = "Keep syllable pace";
+
+/* Load Stats and TTML Reviewer */
+"%@ мс" = "%@ ms";
+"Авторизация Spotify" = "Spotify authorization";
+"Кэш в памяти" = "Memory cache";
+"Кэш на диске" = "Disk cache";
+"Локальный TTML" = "Local TTML";
+"Общее время" = "Total time";
+"Ожидание в очереди сервера" = "Waiting in the server queue";
+"Открыть статистику загрузки текста" = "Open lyrics load stats";
+"Под текстом показываются источник и время загрузки. Нажмите на строку, чтобы увидеть этапы запроса." = "The lyrics show their source and load time at the bottom. Tap to see the request details.";
+"Подготовка текста" = "Preparing lyrics";
+"Поиск трека в Spotify" = "Spotify track match";
+"Разбор ответа" = "Parsing response";
+"Регион сервера" = "Server region";
+"Режим проверки TTML" = "TTML Reviewer mode";
+"Сдвиги временно отключены в режиме проверки TTML." = "Offsets are temporarily disabled in TTML Reviewer mode.";
+"Статистика загрузки" = "Load Stats";
+"Этапы загрузки" = "Load stages";
+"Для проверки таймингов используется стиль Spring на неподвижном фоне. Сдвиги текста и ранняя прокрутка, склейка слогов, перевод и романизация временно отключаются. При выходе возвращаются сохранённые настройки." = "Review timing with Spring on a still background. Offsets, early scrolling, syllable joining, translation and romanization are temporarily disabled. Turn off the mode to return to your saved settings.";
+"Источник" = "Source";
+"Крупнее Bloom на широком экране" = "Larger Bloom lyrics on wide screens";
+"В горизонтальном режиме и на телевизоре размер текста Bloom растёт с шириной окна." = "Bloom lyrics grow with the available width in landscape and on TV.";

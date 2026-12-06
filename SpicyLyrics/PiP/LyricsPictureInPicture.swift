@@ -230,7 +230,7 @@ final class LyricsPictureInPicture: NSObject {
         let reduced = MainActor.assumeIsolated { (settings?.powerSaving ?? false) || (performance?.constrained ?? false) }
         let snapshot = MainActor.assumeIsolated {
             if case .loaded(let lyrics) = player.lyricsState {
-                let simple = settings?.simpleLyricsMode ?? false
+                let simple = settings?.effectiveSimpleLyrics ?? false
                 if animatorKey?.revision != player.lyricsRevision || animatorKey?.simple != simple {
                     lyricsAnimator = LyricsAnimator(lyrics: lyrics, simple: simple)
                     animatorKey = (player.lyricsRevision, simple)
@@ -424,6 +424,8 @@ struct PiPStyle: Equatable {
     var weight: UIFont.Weight = .bold
     /// Spicy Lyrics' refined credits (see `RefinedCreditsView`).
     var refinedCredits = true
+    var pinnedCredits = "off"
+    var smoothScrolling = true
     /// Duet Line Padding.
     var duetPadding = true
 
@@ -467,13 +469,13 @@ struct PiPSnapshot: @unchecked Sendable {
     @MainActor
     init(player: PlayerModel, settings: AppSettings?, animator: LyricsAnimator?, reduced: Bool = false, fpsText: String? = nil) {
         self.fpsText = fpsText
-        animatedBackground = (settings?.pipAnimatedBackground ?? true) && !reduced
+        animatedBackground = settings?.ttmlReviewer != true && (settings?.pipAnimatedBackground ?? true) && !reduced
         showTitle = settings?.pipShowTitle ?? true
         title = player.track?.title ?? "Sweet Lyrics"
         artist = player.track?.artistLine ?? ""
         isPlaying = player.isPlaying
         artworkID = player.artworkID
-        theme = settings?.appTheme ?? .cover
+        theme = settings?.ttmlReviewer == true ? .oled : (settings?.appTheme ?? .cover)
         // A fixed theme paints its own background; the cover only matters for "Cover".
         artwork = theme.isCover ? player.backgroundArtwork : nil
         if let settings {
@@ -481,7 +483,7 @@ struct PiPSnapshot: @unchecked Sendable {
             style.design = choice.uiDesign
             style.family = choice.family
             style.postScriptName = choice.postScriptName
-            style.simple = settings.simpleLyricsMode
+            style.simple = settings.effectiveSimpleLyrics
             style.centered = settings.centerLyrics
             style.glow = settings.glowStrength
             style.inactiveBrightness = settings.inactiveBrightness
@@ -492,7 +494,9 @@ struct PiPSnapshot: @unchecked Sendable {
             style.translationScale = CGFloat(settings.translationScale)
             style.weight = (LyricsWeight(rawValue: settings.lyricsWeight) ?? .bold).uiWeight
             style.refinedCredits = settings.refinedCredits
-            style.duetPadding = settings.duetLinePadding
+            style.pinnedCredits = settings.pinnedCredits
+            style.smoothScrolling = !settings.ttmlReviewer
+            style.duetPadding = settings.ttmlReviewer || settings.duetLinePadding
             backgroundSaturation = settings.backgroundSaturation
         }
 
@@ -510,7 +514,7 @@ struct PiPSnapshot: @unchecked Sendable {
             focus = animator.focusIndex
             position = player.position()
             duration = player.track?.duration ?? 0
-            if settings?.translateLyrics == true, settings?.translationReplaces != true,
+            if settings?.effectiveTranslation == true, settings?.translationReplaces != true,
                settings?.pipShowTranslation != false {
                 translations = player.translations
             }
@@ -608,6 +612,7 @@ final class PiPFrameRenderer {
     /// One entry per lyric line; nil for interludes (drawn as dots).
     private var rows: [Row?] = []
     private var credits: PiPTextLayout?
+    private var pinnedCredits: PiPTextLayout?
     private var layoutKey: LayoutKey?
     private var lastLyricEnd: Double = 0
     private var footer: (text: String, layout: PiPTextLayout)?
@@ -755,9 +760,22 @@ final class PiPFrameRenderer {
             }
             return
         }
+        let column = rect.width - inset * 2
+        let key = LayoutKey(revision: snapshot.revision, style: snapshot.style, translations: snapshot.translations)
+        if key != layoutKey || rows.count != lyrics.lines.count {
+            leadSize = (Self.baseLeadSize * snapshot.style.textScale).rounded()
+            buildRows(lyrics, snapshot, width: column)
+            layoutKey = key
+        }
+        let pinVisible = pinnedCredits.map { $0.size.height + 16 <= (clipBottom - Self.clipTop) * 0.3 } ?? false
+        if let pinnedCredits, pinVisible {
+            let top = clipBottom - pinnedCredits.size.height - 4
+            drawCredits(pinnedCredits, top: top, white: 1, context: context)
+            clipBottom = top - 8
+        }
         context.saveGState()
         context.clip(to: CGRect(x: 0, y: Self.clipTop, width: rect.width, height: clipBottom - Self.clipTop))
-        drawLyrics(lyrics, snapshot, width: rect.width - inset * 2, now: now, context: context)
+        drawLyrics(lyrics, snapshot, width: column, creditsPinned: pinVisible, now: now, context: context)
         context.restoreGState()
     }
 
@@ -847,6 +865,12 @@ final class PiPFrameRenderer {
                 font = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * max(0.7, rowWidth / longest * 0.98), nil, nil)
             }
             var blocks = [PiPTextBlock(runs: texts, font: font, alignment: alignment)]
+            if let reading = line.romanization {
+                let readingSize = CTFontGetSize(font) * 0.55 * style.translationScale
+                blocks.append(PiPTextBlock(runs: [reading],
+                                           font: ctFont(readingSize, .semibold, style.design, family: style.family, face: style.postScriptName),
+                                           gray: 0.6, alignment: alignment, spacing: size * 0.1))
+            }
             if !extra.isEmpty {
                 let text = extra.map { $0.syllables.map(\.text).joined() }.joined(separator: " ")
                 blocks.append(PiPTextBlock(runs: [text], font: background, gray: 0.5, alignment: alignment))
@@ -863,9 +887,14 @@ final class PiPFrameRenderer {
         }
         lastLyricEnd = lyrics.kind == .static ? 0 : lyrics.lines.map(\.end).max() ?? 0
         // Spicy Lyrics always credits the writers and the people who synced the lyrics.
+        let creditWidth = column - cqw * 5
         credits = style.refinedCredits
-            ? refinedCreditsLayout(lyrics, width: column - cqw * 5, design: style.design)
-            : creditsLayout(lyrics, width: column - cqw * 5, design: style.design)
+            ? refinedCreditsLayout(lyrics, width: creditWidth, design: style.design)
+            : creditsLayout(lyrics, width: creditWidth, design: style.design)
+        pinnedCredits = style.pinnedCredits == "off" ? nil : refinedCreditsLayout(
+            lyrics, width: creditWidth, design: style.design,
+            showWriters: style.pinnedCredits == "full", compact: true
+        )
     }
 
     /// The block after the last line, as in the app (`LyricsCreditsView`).
@@ -897,12 +926,13 @@ final class PiPFrameRenderer {
     /// The refined credits, as in the app (`RefinedCreditsView`): the songwriters, then the
     /// source or "Community lyrics · Made by @…" on a smaller, quieter line. One tone per line here.
     private func refinedCreditsLayout(_ lyrics: PreparedLyrics, width: CGFloat,
-                                      design: UIFontDescriptor.SystemDesign) -> PiPTextLayout? {
-        let size = leadSize * 0.41
+                                      design: UIFontDescriptor.SystemDesign,
+                                      showWriters: Bool = true, compact: Bool = false) -> PiPTextLayout? {
+        let size = compact ? min(leadSize * 0.41, 22) : leadSize * 0.41
         var blocks: [PiPTextBlock] = []
-        if !lyrics.songwriters.isEmpty {
+        if showWriters, !lyrics.songwriters.isEmpty {
             blocks.append(PiPTextBlock(runs: ["Written by " + lyrics.songwriters.joined(separator: ", ")],
-                                       font: ctFont(size, .semibold, design), gray: 0.65))
+                                       font: ctFont(size, .semibold, design), gray: 0.65, singleLine: compact))
         }
         let credits = lyrics.credits
         var second: String?
@@ -918,21 +948,16 @@ final class PiPFrameRenderer {
         }
         if let second {
             blocks.append(PiPTextBlock(runs: [second], font: ctFont(size * 0.86, .medium, design), gray: 0.55,
-                                       spacing: blocks.isEmpty ? 0 : size * 0.3))
+                                       spacing: blocks.isEmpty ? 0 : size * 0.3, singleLine: compact))
         }
         guard !blocks.isEmpty else { return nil }
         return PiPTextLayout(blocks: blocks, width: max(1, width))
     }
 
     private func drawLyrics(_ lyrics: PreparedLyrics, _ snapshot: PiPSnapshot, width column: CGFloat,
-                            now: CFTimeInterval, context: CGContext) {
+                            creditsPinned: Bool, now: CFTimeInterval, context: CGContext) {
         let style = snapshot.style
-        let key = LayoutKey(revision: snapshot.revision, style: style, translations: snapshot.translations)
-        if key != layoutKey || rows.count != lyrics.lines.count {
-            leadSize = (Self.baseLeadSize * style.textScale).rounded()
-            buildRows(lyrics, snapshot, width: column)
-            layoutKey = key
-        }
+        let credits = creditsPinned ? nil : self.credits
         let size = leadSize
         let cqw = column / 100
         // The app's `1cqw` gap, a little roomier at this size.
@@ -981,7 +1006,7 @@ final class PiPFrameRenderer {
         let dt = min(1.0 / 15, max(0, now - (lastStep ?? now)))
         lastStep = now
         if scrollRevision != snapshot.revision || abs(target - scroll) > viewport * 2.5 || resumed
-            || UIAccessibility.isReduceMotionEnabled {
+            || !style.smoothScrolling || UIAccessibility.isReduceMotionEnabled {
             scroll = target
             velocity = 0
             scrollRevision = snapshot.revision
@@ -1021,13 +1046,8 @@ final class PiPFrameRenderer {
         }
         if let credits {
             let top = creditsTop - scroll + Self.clipTop
-            if top < clipBottom, top + credits.size.height > Self.clipTop, let mask = credits.sharp.first {
-                context.fill(mask: mask, in: credits.firstRect.offsetBy(dx: Self.inset, dy: top),
-                             white: edgeFade(top: top, height: credits.size.height))
-                if let restMask = credits.sharp.rest, let rest = credits.restRect {
-                    context.fill(mask: restMask, in: rest.offsetBy(dx: Self.inset, dy: top),
-                                 white: edgeFade(top: top, height: credits.size.height))
-                }
+            if top < clipBottom, top + credits.size.height > Self.clipTop {
+                drawCredits(credits, top: top, white: edgeFade(top: top, height: credits.size.height), context: context)
             }
         }
 
@@ -1038,6 +1058,15 @@ final class PiPFrameRenderer {
             for index in rows.indices where index < firstVisible - 3 || index > lastVisible + 6 {
                 if let row = rows[index], row.layout.isRasterized { row.layout.purge() }
             }
+        }
+    }
+
+    private func drawCredits(_ layout: PiPTextLayout, top: CGFloat, white: CGFloat, context: CGContext) {
+        if let mask = layout.sharp.first {
+            context.fill(mask: mask, in: layout.firstRect.offsetBy(dx: Self.inset, dy: top), white: white)
+        }
+        if let mask = layout.sharp.rest, let rect = layout.restRect {
+            context.fill(mask: mask, in: rect.offsetBy(dx: Self.inset, dy: top), white: white)
         }
     }
 
@@ -1121,7 +1150,7 @@ final class PiPFrameRenderer {
         let shifts = reduceMotion ? nil : Self.growthShifts(row, visual)
         for (p, piece) in layout.pieces.enumerated() {
             guard masks.pieces.indices.contains(p), let mask = masks.pieces[p],
-                  let drawn = Self.glyph(row.runs[piece.run], visual) else { continue }
+                  let drawn = Self.glyph(row.runs[piece.run], visual, simple: style.simple) else { continue }
             let (glyph, kind) = drawn
             let runWidth = layout.runWidths[piece.run]
             let scale = reduceMotion ? 1 : CGFloat(glyph.scale)
@@ -1153,7 +1182,7 @@ final class PiPFrameRenderer {
     }
 
     /// What a run draws with: its animator visual and glow kind (nil for spaces).
-    private static func glyph(_ run: RunRef, _ visual: LineVisual) -> (GlyphVisual, GlowKind)? {
+    private static func glyph(_ run: RunRef, _ visual: LineVisual, simple: Bool) -> (GlyphVisual, GlowKind)? {
         switch run {
         case .space:
             return nil
@@ -1166,7 +1195,7 @@ final class PiPFrameRenderer {
                 var letter = syllable.letters[l]
                 letter.scale *= syllable.glyph.scale
                 letter.yOffset += syllable.glyph.yOffset
-                return (letter, .letter)
+                return (letter, simple ? .letter : .springLetter)
             }
             return (syllable?.glyph ?? GlyphVisual(), .syllable)
         case .line:
@@ -1181,7 +1210,7 @@ final class PiPFrameRenderer {
         var glows: [CGImage?]?
         let shifts = Self.growthShifts(row, visual)
         for (p, piece) in layout.pieces.enumerated() {
-            guard let drawn = Self.glyph(row.runs[piece.run], visual) else { continue }
+            guard let drawn = Self.glyph(row.runs[piece.run], visual, simple: style.simple) else { continue }
             let (glyph, kind) = drawn
             let glow = kind.opacity(glyph.glow * style.glow)
             guard glow > 0.004 else { continue }

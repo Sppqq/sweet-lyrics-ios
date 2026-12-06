@@ -35,15 +35,18 @@ extension SpotifyAPI {
             let external_ids: IDs?
         }
         let (data, status) = try await get("/albums/\(id)")
-        guard (200..<300).contains(status),
-              let upc = try JSONDecoder().decode(Album.self, from: data).external_ids?.upc,
+        if status == 404 { return nil }
+        guard (200..<300).contains(status) else { throw SpotifyAPIError.http(status, "") }
+        guard let upc = try JSONDecoder().decode(Album.self, from: data).external_ids?.upc,
               upc.range(of: #"^[0-9]{8,14}$"#, options: .regularExpression) != nil else { return nil }
         let gtin = String(repeating: "0", count: 14 - upc.count) + upc
         let endpoint = URL(string: "https://artworkapi.spicylyrics.org/client/enqueueRequest?path=gtin14/\(gtin)")!
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
         request.httpMethod = "GET"
         let (signedData, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 404 || http.statusCode == 204 { return nil }
+        guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
         struct SignedArtwork: Decodable {
             struct Artwork: Decodable { let delivery: String; let sig: String }
             struct Config: Decodable { let base: String; let parcelValidation: String }

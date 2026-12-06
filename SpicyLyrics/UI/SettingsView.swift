@@ -60,7 +60,7 @@ struct SettingsView: View {
 
     /// How many experiments are switched on.
     private var experimentsSummary: String? {
-        let changed = [settings.backgroundLinePop, settings.refreshedSimpleLyrics].filter { $0 }.count
+        let changed = [settings.backgroundLinePop, settings.refreshedSimpleLyrics, settings.largerBloomInLandscape].filter { $0 }.count
         return changed == 0 ? nil : String(localized: "Изменено: \(changed)")
     }
 
@@ -72,6 +72,7 @@ struct SettingsView: View {
         case .scrolling: return settings.smoothScrolling ? nil : String(localized: "Без плавности")
         case .translation: return translationSummary
         case .credits: return nil
+        case .ttmlReviewer: return settings.ttmlReviewer ? String(localized: "Вкл.") : nil
         case .themeAndBackground:
             return settings.dynamicBackground ? settings.appTheme.title : String(localized: "Выкл.")
         case .appIcon: return nil
@@ -355,6 +356,21 @@ private struct ScrollSettings: View {
     }
 }
 
+private struct TTMLReviewerSettings: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                Toggle(String(localized: "Режим проверки TTML"), isOn: $settings.ttmlReviewer)
+            } footer: {
+                Text(String(localized: "Для проверки таймингов используется стиль Spring на неподвижном фоне. Сдвиги текста и ранняя прокрутка, склейка слогов, перевод и романизация временно отключаются. При выходе возвращаются сохранённые настройки."))
+            }
+        }
+    }
+}
+
 private struct CreditsSettings: View {
     @Environment(AppSettings.self) private var settings
 
@@ -374,8 +390,14 @@ private struct CreditsSettings: View {
                     Text(String(localized: "Полностью")).tag("full")
                 }
                 Toggle(String(localized: "Титры за последним исполнителем"), isOn: $settings.creditsFollowLastLine)
+                    .disabled(settings.ttmlReviewer)
             } footer: {
                 Text(String(localized: "Если песня кончается дуэтной строкой справа, авторы и источник текста встают под неё."))
+            }
+            Section {
+                Toggle(String(localized: "Статистика загрузки"), isOn: $settings.showLyricsLoadStats)
+            } footer: {
+                Text(String(localized: "Под текстом показываются источник и время загрузки. Нажмите на строку, чтобы увидеть этапы запроса."))
             }
         }
     }
@@ -545,6 +567,12 @@ private struct ExperimentsSettings: View {
                 Text(settings.simpleLyricsMode
                      ? String(localized: "Заливка идёт по строке одним мягким краем, слова всплывают одно за другим, буквы коротких протяжных слов чуть раздуваются, расходятся и светятся. Строки стоят дальше друг от друга, точки в проигрышах заполняются по одной и медленно «дышат».")
                      : String(localized: "Работает только с Simple Lyrics Mode (Текст → Анимация)."))
+            }
+
+            Section {
+                Toggle(String(localized: "Крупнее Bloom на широком экране"), isOn: $settings.largerBloomInLandscape)
+            } footer: {
+                Text(String(localized: "В горизонтальном режиме и на телевизоре размер текста Bloom растёт с шириной окна."))
             }
         }
     }
@@ -1056,8 +1084,13 @@ private struct SyncSettings: View {
             } header: {
                 Text(String(localized: "Текст спешит или опаздывает"))
             } footer: {
-                Text(String(localized: "Слова загораются позже, чем их поют, — двигайте вправо (плюс). Раньше — влево (минус)."))
+                if settings.ttmlReviewer {
+                    Text(String(localized: "Сдвиги временно отключены в режиме проверки TTML."))
+                } else {
+                    Text(String(localized: "Слова загораются позже, чем их поют, — двигайте вправо (плюс). Раньше — влево (минус)."))
+                }
             }
+            .disabled(settings.ttmlReviewer)
 
             Section {
                 if settings.playerChoice != .appleMusic {
@@ -1380,6 +1413,7 @@ struct SettingsDestination: View {
         case .scrolling: ScrollSettings()
         case .translation: LanguageSettings()
         case .credits: CreditsSettings()
+        case .ttmlReviewer: TTMLReviewerSettings()
         case .themeAndBackground: BackgroundSettings()
         case .playerScreen: InterfaceSettings()
         case .noLyrics: NoLyricsSettings()

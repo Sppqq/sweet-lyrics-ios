@@ -261,6 +261,8 @@ final class AppSettings {
     /// Experiment: background vocals stay tucked under their line until it's sung.
     var backgroundLinePop: Bool { didSet { defaults.set(backgroundLinePop, forKey: Keys.backgroundLinePop) } }
     /// Experiment: the refreshed Simple Lyrics Mode (one sweep along the line, floating words).
+    var largerBloomInLandscape: Bool { didSet { defaults.set(largerBloomInLandscape, forKey: Keys.largerBloomInLandscape) } }
+
     var refreshedSimpleLyrics: Bool { didSet { defaults.set(refreshedSimpleLyrics, forKey: Keys.refreshedSimpleLyrics) } }
     /// What the cover background shows: the flowing cover, the still cover, the artist, the Canvas.
     var backgroundStyle: String { didSet { defaults.set(backgroundStyle, forKey: Keys.backgroundStyle) } }
@@ -272,6 +274,16 @@ final class AppSettings {
         return showCanvas ? .canvas : (BackgroundStyle.offered.contains(style) ? style : .dynamic)
     }
     /// Spicy Lyrics' "Refined Credits": quiet type under the last line instead of the old credit lines.
+    var showLyricsLoadStats: Bool { didSet { defaults.set(showLyricsLoadStats, forKey: Keys.showLyricsLoadStats) } }
+    var ttmlReviewer: Bool { didSet { defaults.set(ttmlReviewer, forKey: Keys.ttmlReviewer) } }
+
+    // Reviewer applies these values at render time so the saved preferences need no backup.
+    var effectiveSimpleLyrics: Bool { !ttmlReviewer && simpleLyricsMode }
+    var effectiveMinimalLyrics: Bool { !ttmlReviewer && minimalLyricsMode }
+    var effectiveBloom: Bool { !ttmlReviewer && refreshedSimpleLyrics }
+    var effectiveTranslation: Bool { !ttmlReviewer && translateLyrics }
+    var effectiveUpNext: Bool { !ttmlReviewer && showUpNext }
+
     var refinedCredits: Bool { didSet { defaults.set(refinedCredits, forKey: Keys.refinedCredits) } }
     /// A song ending on a duet line sung from the right keeps its credits on that side.
     var pinnedCredits: String { didSet { defaults.set(pinnedCredits, forKey: Keys.pinnedCredits) } }
@@ -394,6 +406,7 @@ final class AppSettings {
             Keys.earlyScroll: false,
             Keys.earlyScrollMs: 250.0,
             Keys.refinedCredits: true,
+            Keys.showLyricsLoadStats: true,
             Keys.joinSplitWords: false,
             Keys.smoothScrolling: true,
             Keys.syncedLyricsCacheDays: 7.0,
@@ -506,6 +519,8 @@ final class AppSettings {
         earlyScroll = defaults.bool(forKey: Keys.earlyScroll)
         earlyScrollMs = defaults.double(forKey: Keys.earlyScrollMs)
         refinedCredits = defaults.bool(forKey: Keys.refinedCredits)
+        showLyricsLoadStats = defaults.bool(forKey: Keys.showLyricsLoadStats)
+        ttmlReviewer = defaults.bool(forKey: Keys.ttmlReviewer)
         splitWordMode = defaults.string(forKey: Keys.splitWordMode).flatMap(SplitWordMode.init(rawValue:))
             ?? (defaults.bool(forKey: Keys.joinSplitWords) ? .steady : .off)
         keepSyllablePace = defaults.bool(forKey: Keys.keepSyllablePace)
@@ -516,6 +531,7 @@ final class AppSettings {
         keepOverlappingLines = defaults.bool(forKey: Keys.keepOverlappingLines)
         backgroundLinePop = defaults.bool(forKey: Keys.backgroundLinePop)
         refreshedSimpleLyrics = defaults.bool(forKey: Keys.refreshedSimpleLyrics)
+        largerBloomInLandscape = defaults.bool(forKey: Keys.largerBloomInLandscape)
         canvasBrightness = defaults.double(forKey: Keys.canvasBrightness)
         showCanvas = defaults.bool(forKey: Keys.showCanvas)
         let storedStyle = BackgroundStyle(rawValue: defaults.string(forKey: Keys.backgroundStyle) ?? "") ?? .dynamic
@@ -654,6 +670,7 @@ final class AppSettings {
     func resetEffects() {
         simpleLyricsMode = false
         refreshedSimpleLyrics = false
+        largerBloomInLandscape = false
         blurInactiveLines = true
         blurStrength = 1
         glowStrength = 1
@@ -775,6 +792,8 @@ final class AppSettings {
         static let earlyScroll = "earlyScroll"
         static let earlyScrollMs = "earlyScrollMs"
         static let refinedCredits = "refinedCredits"
+        static let showLyricsLoadStats = "showLyricsLoadStats"
+        static let ttmlReviewer = "ttmlReviewer"
         static let joinSplitWords = "joinSplitWords"
         static let splitWordMode = "splitWordMode"
         static let keepSyllablePace = "keepSyllablePace"
@@ -785,6 +804,7 @@ final class AppSettings {
         static let keepOverlappingLines = "keepOverlappingLines"
         static let backgroundLinePop = "backgroundLinePop"
         static let refreshedSimpleLyrics = "refreshedSimpleLyrics"
+        static let largerBloomInLandscape = "largerBloomInLandscape"
         static let canvasBrightness = "canvasBrightness"
         static let showCanvas = "showCanvas"
         static let backgroundStyle = "backgroundStyle"

@@ -20,7 +20,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 
 /// One page of settings: its row in the main list, and where search sends you.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case fontAndLines, animation, scrolling, translation, credits
+    case fontAndLines, animation, scrolling, translation, credits, ttmlReviewer
     case themeAndBackground, playerScreen, noLyrics, landscape, gestures, pictureInPicture
     case musicSource, sync, lyricsSources
     case appIcon, performance, experiments, reports
@@ -31,7 +31,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     /// Nil for "About", which sits on its own at the bottom.
     var group: SettingsGroup? {
         switch self {
-        case .fontAndLines, .animation, .scrolling, .translation, .credits: return .lyrics
+        case .fontAndLines, .animation, .scrolling, .translation, .credits, .ttmlReviewer: return .lyrics
         case .themeAndBackground, .playerScreen, .noLyrics, .landscape, .gestures, .pictureInPicture: return .player
         case .musicSource, .sync, .lyricsSources: return .connection
         case .appIcon, .performance, .experiments, .reports: return .other
@@ -46,6 +46,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .scrolling: return String(localized: "Прокрутка")
         case .translation: return String(localized: "Перевод и романизация")
         case .credits: return String(localized: "Титры")
+        case .ttmlReviewer: return "TTML Reviewer"
         case .themeAndBackground: return String(localized: "Тема и фон")
         case .playerScreen: return String(localized: "Экран плеера")
         case .noLyrics: return String(localized: "Когда нет текста")
@@ -70,6 +71,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .scrolling: return "arrow.up.and.down.text.horizontal"
         case .translation: return "character.bubble.fill"
         case .credits: return "person.text.rectangle"
+        case .ttmlReviewer: return "checklist"
         case .themeAndBackground: return "paintpalette.fill"
         case .playerScreen: return "rectangle.bottomhalf.inset.filled"
         case .noLyrics: return "text.badge.xmark"
@@ -94,6 +96,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .scrolling: return .indigo
         case .translation: return .blue
         case .credits: return .brown
+        case .ttmlReviewer: return .teal
         case .themeAndBackground: return .indigo
         case .playerScreen: return .orange
         case .noLyrics: return .gray
@@ -139,6 +142,9 @@ enum SettingsIndex {
             String(localized: "Язык перевода"), String(localized: "Размер перевода"), String(localized: "Яркость перевода"),
         ]) + on(.credits, [
             String(localized: "Новый вид титров"), String(localized: "Титры за последним исполнителем"),
+            String(localized: "Статистика загрузки"), "Load Stats",
+        ]) + on(.ttmlReviewer, [
+            "TTML Reviewer", String(localized: "Режим проверки TTML"),
         ]) + on(.appIcon, [
             String(localized: "Иконка приложения"), String(localized: "Оригинальная"),
             String(localized: "Тёмная"), String(localized: "Разноцветная"),
@@ -181,6 +187,7 @@ enum SettingsIndex {
             String(localized: "Показывать FPS в плеере"),
         ]) + on(.experiments, [
             String(localized: "Выезжающий бэк-вокал"), String(localized: "Обновлённый Simple Lyrics"),
+            String(localized: "Крупнее Bloom на широком экране"),
         ]) + on(.reports, [
             String(localized: "Отправлять отчёты об ошибках"), String(localized: "Сообщить о проблеме"),
         ]) + on(.about, [
