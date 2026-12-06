@@ -549,6 +549,7 @@ private struct BackgroundSettings: View {
 
 private struct WinterSettings: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(PlayerModel.self) private var player
 
     var body: some View {
         @Bindable var settings = settings
@@ -559,16 +560,22 @@ private struct WinterSettings: View {
                     Text(String(localized: "Все песни")).tag(WinterMode.all)
                     Text(String(localized: "Выключено")).tag(WinterMode.none)
                 }
+            } footer: {
+                if player.track == nil {
+                    Text(String(localized: "Включите песню, чтобы увидеть снег."))
+                } else if settings.winterMode == .winter && !player.isWinterTrack {
+                    Text(String(localized: "Текущая песня не распознана как зимняя. Выберите «Все песни», чтобы увидеть снег."))
+                }
             }
             Section {
                 SliderRow(title: String(localized: "Плотность снега"), value: $settings.winterAmount,
                           range: 25...200, step: 25, format: { "\(Int($0))%" })
                 Toggle(String(localized: "Снег реагирует на музыку"), isOn: $settings.winterMusic)
                 Toggle(String(localized: "Иней по краям"), isOn: $settings.winterFrost)
-                Toggle(String(localized: "Снег поверх любого фона"), isOn: $settings.winterAlways)
+                Toggle(String(localized: "Движение снега при уменьшении движения"), isOn: $settings.winterAlways)
                 Toggle(String(localized: "Ледяное свечение текста"), isOn: $settings.winterLyrics)
             } footer: {
-                Text(String(localized: "Зимние песни определяются по названию трека и альбома. Если Spotify не отдаёт аудиоанализ, снег падает с обычной скоростью. Снег поверх любого фона также действует при уменьшении движения."))
+                Text(String(localized: "Снег виден на любом фоне. При уменьшении движения снежинки стоят на месте, пока не включено движение. Если Spotify не отдаёт аудиоанализ, снег падает с обычной скоростью."))
             }
             .disabled(settings.winterMode == .none)
         }

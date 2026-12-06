@@ -109,7 +109,9 @@ struct NowPlayingView: View {
 
                 if showWinterWeather {
                     WinterWeather(player: player, amount: settings.winterAmount, frost: settings.winterFrost,
-                                  analysis: player.winterAudioAnalysis)
+                                  analysis: player.winterAudioAnalysis, animated: animateWinterWeather,
+                                  reducedFrameRate: reduced)
+                        .frame(width: size.width, height: size.height)
                         .transition(.opacity)
                 }
 
@@ -337,14 +339,13 @@ struct NowPlayingView: View {
     private var reduced: Bool { settings.powerSaving || performance.constrained }
 
     private var showWinterWeather: Bool {
-        guard scenePhase == .active, !tvMode, !reduced, player.winterSnowEnabled else { return false }
-        let animatedCover = settings.dynamicBackground && settings.background == .dynamic
-            && settings.appTheme == .cover && !showVisualizer && backgroundMotionArtwork == nil && !artworkCanvasActive
-        return settings.winterAlways || (animatedCover && !reduceMotion)
+        scenePhase == .active && !tvMode && player.winterSnowEnabled
     }
 
+    private var animateWinterWeather: Bool { !reduceMotion || settings.winterAlways }
+
     private var winterAnalysisID: String? {
-        showWinterWeather && settings.winterMusic ? player.track?.id : nil
+        showWinterWeather && animateWinterWeather && settings.winterMusic ? player.track?.id : nil
     }
 
     /// Where the floating window opens from and closes back onto: across the lyrics, with the

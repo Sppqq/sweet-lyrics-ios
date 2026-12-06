@@ -7,6 +7,8 @@ struct WinterWeather: View {
     let amount: Double
     let frost: Bool
     let analysis: WinterAudioAnalysis?
+    let animated: Bool
+    let reducedFrameRate: Bool
     @State private var motion = SnowMotion()
 
     var body: some View {
@@ -16,20 +18,28 @@ struct WinterWeather: View {
                     Self.drawFrost(context, size: size)
                 }
             }
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
-                let energy = analysis?.energy(at: player.playbackPosition())
-                let elapsed = motion.advance(at: tick.date, playing: player.isPlaying, energy: energy)
-                Canvas { context, size in
-                    let density = min(max(amount.isFinite ? amount : 100, 25), 200) / 100
-                    let area = Double(size.width * size.height)
-                    let count = Int(min(220, max(12, (36 + area / 11_000) * density)))
-                    Self.drawSnow(context, size: size, count: count, distance: elapsed.distance, wind: elapsed.wind)
+            if animated {
+                TimelineView(.animation(minimumInterval: 1.0 / (reducedFrameRate ? 12 : 30))) { tick in
+                    let energy = analysis?.energy(at: player.playbackPosition())
+                    let elapsed = motion.advance(at: tick.date, playing: player.isPlaying, energy: energy)
+                    snow(distance: elapsed.distance, wind: elapsed.wind)
                 }
+            } else {
+                snow(distance: 0, wind: 0)
             }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func snow(distance: Double, wind: Double) -> some View {
+        Canvas { context, size in
+            let density = min(max(amount.isFinite ? amount : 100, 25), 200) / 100
+            let area = Double(size.width * size.height)
+            let count = Int(min(220, max(12, (36 + area / 11_000) * density)))
+            Self.drawSnow(context, size: size, count: count, distance: distance, wind: wind)
+        }
     }
 
     private static func drawSnow(_ context: GraphicsContext, size: CGSize, count: Int, distance: Double, wind: Double) {
@@ -43,7 +53,9 @@ struct WinterWeather: View {
             let edge = min(1, max(abs(x - width / 2) / (width / 2), abs(y - height / 2) / (height / 2)))
             let diameter = flake.radius * 2
             let path = Path(ellipseIn: CGRect(x: x, y: y, width: diameter, height: diameter))
-            context.fill(path, with: .color(.white.opacity(flake.opacity * (0.25 + 0.75 * edge))))
+            let opacity = flake.opacity * (0.5 + 0.5 * edge)
+            context.fill(path, with: .color(.white.opacity(opacity)))
+            context.stroke(path, with: .color(Color.black.opacity(opacity * 0.28)), lineWidth: 0.6)
         }
     }
 
@@ -107,7 +119,7 @@ struct WinterWeather: View {
         return (0..<220).map { _ in
             let depth = random.next()
             return Flake(x: random.next(), y: random.next(), depth: depth,
-                         radius: 0.45 + depth * depth * 2.25, speed: 17 + 65 * depth,
+                         radius: 0.65 + depth * depth * 2.5, speed: 17 + 65 * depth,
                          sway: 0.4 + random.next(), drift: 5 + 32 * random.next(),
                          phase: random.next() * 2 * .pi, opacity: 0.25 + random.next() * 0.62)
         }

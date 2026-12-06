@@ -716,6 +716,8 @@
 "Плотность снега" = "Snow amount";
 "Снег реагирует на музыку" = "Snow reacts to music";
 "Иней по краям" = "Frost on the edges";
-"Снег поверх любого фона" = "Show snow over any background";
+"Движение снега при уменьшении движения" = "Animate snow with Reduce Motion";
+"Включите песню, чтобы увидеть снег." = "Play a song to see snow.";
+"Текущая песня не распознана как зимняя. Выберите «Все песни», чтобы увидеть снег." = "The current song is not recognized as a winter song. Choose All Songs to see snow.";
 "Ледяное свечение текста" = "Frosted lyrics";
-"Зимние песни определяются по названию трека и альбома. Если Spotify не отдаёт аудиоанализ, снег падает с обычной скоростью. Снег поверх любого фона также действует при уменьшении движения." = "Winter songs are recognized by track and album titles. Snow falls at a steady pace when Spotify audio analysis is unavailable. Showing snow over any background also overrides Reduce Motion.";
+"Снег виден на любом фоне. При уменьшении движения снежинки стоят на месте, пока не включено движение. Если Spotify не отдаёт аудиоанализ, снег падает с обычной скоростью." = "Snow is visible over any background. With Reduce Motion, snowflakes stay still unless snow animation is enabled. Snow falls at a steady pace when Spotify audio analysis is unavailable.";
