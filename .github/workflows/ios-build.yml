@@ -135,6 +135,11 @@ jobs:
       - name: Show Xcode
         run: xcodebuild -version
 
+      - name: Test winter mode
+        run: |
+          swiftc SpicyLyrics/Support/WinterMode.swift scripts/test_winter.swift -o "$RUNNER_TEMP/test-winter"
+          "$RUNNER_TEMP/test-winter"
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

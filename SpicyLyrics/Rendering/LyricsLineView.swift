@@ -22,6 +22,9 @@ struct LyricsTypography: Equatable {
     var weight: Font.Weight = .bold
     /// Refreshed Simple Lyrics: lines further apart, the part still to come a little brighter.
     var refreshed = false
+    var frosted = false
+
+    static let frostColor = Color(red: 0.53, green: 0.82, blue: 1)
 
     var leadFont: Font { font.font(size: fontSize, weight: weight) }
     /// Width of the lit → unlit fade, as a fraction of a glyph.
@@ -54,7 +57,7 @@ struct LyricsTypography: Equatable {
             && lhs.inactiveBrightness == rhs.inactiveBrightness && lhs.lineSpacingScale == rhs.lineSpacingScale
             && lhs.translationScale == rhs.translationScale
             && lhs.translationBrightness == rhs.translationBrightness && lhs.weight == rhs.weight
-            && lhs.refreshed == rhs.refreshed
+            && lhs.refreshed == rhs.refreshed && lhs.frosted == rhs.frosted
     }
 
     /// Scales how far a line's opacity sits below fully lit, so the active line stays at 1
@@ -116,10 +119,10 @@ extension View {
     }
 
     @ViewBuilder
-    func lyricGlow(_ glow: Double, kind: GlowKind) -> some View {
+    func lyricGlow(_ glow: Double, kind: GlowKind, frosted: Bool = false) -> some View {
         let opacity = kind.opacity(glow)
         if opacity > 0.004 {
-            shadow(color: .white.opacity(opacity), radius: kind.radius(glow))
+            shadow(color: (frosted ? LyricsTypography.frostColor : .white).opacity(opacity), radius: kind.radius(glow))
         } else {
             self
         }
@@ -211,7 +214,7 @@ struct LyricLineView: View, Equatable {
                 .font(typography.leadFont)
                 .multilineTextAlignment(textAlignment)
                 .lyricFill(visual.line.gradient, alpha: typography.leadAlpha, fade: typography.fillFade)
-                .lyricGlow(visual.state == .active ? visual.line.glow * typography.glowScale : 0, kind: .line)
+                .lyricGlow(visual.state == .active ? visual.line.glow * typography.glowScale : 0, kind: .line, frosted: typography.frosted)
                 // Active line-synced lines grow to 1.05 from their aligned edge.
                 .scaleEffect(visual.scale, anchor: typography.centered ? .center : (line.oppositeAligned ? .trailing : .leading))
 
@@ -290,11 +293,12 @@ private struct WordFlowView: View {
                     if let l = item.letter, let letters = words[item.w].syllables[item.s].letters {
                         GlyphView(text: letters[l].text, visual: letterVisual(item, l),
                                   fontSize: fontSize, font: font, alpha: alpha, fade: typography.fillFade,
-                                  glowKind: typography.simple ? .letter : .springLetter, glowScale: typography.glowScale)
+                                  glowKind: typography.simple ? .letter : .springLetter, glowScale: typography.glowScale,
+                                  frosted: typography.frosted)
                     } else {
                         GlyphView(text: words[item.w].syllables[item.s].text, visual: visual(item).glyph,
                                   fontSize: fontSize, font: font, alpha: alpha, fade: typography.fillFade,
-                                  glowKind: .syllable, glowScale: typography.glowScale)
+                                  glowKind: .syllable, glowScale: typography.glowScale, frosted: typography.frosted)
                     }
                 }
                 .layoutValue(key: GluedToNext.self, value: item.gluedToNext)
@@ -314,13 +318,14 @@ private struct GlyphView: View {
     let fade: Double
     let glowKind: GlowKind
     let glowScale: Double
+    let frosted: Bool
 
     var body: some View {
         Text(text)
             .font(font)
             .fixedSize()
             .lyricFill(visual.gradient, alpha: alpha, fade: visual.fade ?? fade)
-            .lyricGlow(visual.glow * glowScale, kind: glowKind)
+            .lyricGlow(visual.glow * glowScale, kind: glowKind, frosted: frosted)
             .scaleEffect(visual.scale)
             .offset(x: visual.xOffset * fontSize, y: visual.yOffset * fontSize)
     }

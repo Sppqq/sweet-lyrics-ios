@@ -275,6 +275,13 @@ final class AppSettings {
     }
     /// Spicy Lyrics' "Refined Credits": quiet type under the last line instead of the old credit lines.
     var showLyricsLoadStats: Bool { didSet { defaults.set(showLyricsLoadStats, forKey: Keys.showLyricsLoadStats) } }
+    var winterMode: WinterMode { didSet { defaults.set(winterMode.rawValue, forKey: "winterMode") } }
+    var winterAmount: Double { didSet { defaults.set(winterAmount, forKey: "winterAmount") } }
+    var winterFrost: Bool { didSet { defaults.set(winterFrost, forKey: "winterFrost") } }
+    var winterMusic: Bool { didSet { defaults.set(winterMusic, forKey: "winterMusic") } }
+    var winterAlways: Bool { didSet { defaults.set(winterAlways, forKey: "winterAlways") } }
+    var winterLyrics: Bool { didSet { defaults.set(winterLyrics, forKey: "winterLyrics") } }
+
     var ttmlReviewer: Bool { didSet { defaults.set(ttmlReviewer, forKey: Keys.ttmlReviewer) } }
 
     // Reviewer applies these values at render time so the saved preferences need no backup.
@@ -520,6 +527,14 @@ final class AppSettings {
         earlyScrollMs = defaults.double(forKey: Keys.earlyScrollMs)
         refinedCredits = defaults.bool(forKey: Keys.refinedCredits)
         showLyricsLoadStats = defaults.bool(forKey: Keys.showLyricsLoadStats)
+        winterMode = defaults.string(forKey: "winterMode").flatMap(WinterMode.init(rawValue:)) ?? .winter
+        winterAmount = (defaults.object(forKey: "winterAmount") as? Double).map {
+            $0.isFinite ? clamp($0, 25, 200) : 100
+        } ?? 100
+        winterFrost = defaults.object(forKey: "winterFrost") as? Bool ?? true
+        winterMusic = defaults.object(forKey: "winterMusic") as? Bool ?? true
+        winterAlways = defaults.bool(forKey: "winterAlways")
+        winterLyrics = defaults.object(forKey: "winterLyrics") as? Bool ?? true
         ttmlReviewer = defaults.bool(forKey: Keys.ttmlReviewer)
         splitWordMode = defaults.string(forKey: Keys.splitWordMode).flatMap(SplitWordMode.init(rawValue:))
             ?? (defaults.bool(forKey: Keys.joinSplitWords) ? .steady : .off)

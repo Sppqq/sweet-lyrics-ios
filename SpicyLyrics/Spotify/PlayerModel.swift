@@ -109,6 +109,41 @@ final class PlayerModel {
 
     @ObservationIgnored private let api: SpotifyAPI
     @ObservationIgnored private let lyrics: LyricsService
+
+    private var winterAnalysis: (id: String, data: WinterAudioAnalysis?)?
+    @ObservationIgnored private var winterAnalysisRetryAfter = Date.distantPast
+
+    var isWinterTrack: Bool {
+        guard let track else { return false }
+        return WinterMode.matches(title: track.title, album: track.album)
+    }
+
+    var winterSnowEnabled: Bool {
+        track != nil && !settings.ttmlReviewer && settings.winterMode.showsSnow(onWinterTrack: isWinterTrack)
+    }
+
+    var frostedLyrics: Bool {
+        !settings.ttmlReviewer && settings.winterMode != .none && settings.winterLyrics && isWinterTrack
+    }
+
+    var winterAudioAnalysis: WinterAudioAnalysis? {
+        guard settings.winterMusic, winterAnalysis?.id == track?.id else { return nil }
+        return winterAnalysis?.data
+    }
+
+    func loadWinterAudioAnalysis(for id: String) async {
+        guard supportsSpotifyFeatures, track?.id == id,
+              id.range(of: #"^[0-9A-Za-z]{22}$"#, options: .regularExpression) != nil,
+              winterAnalysis?.id != id, Date() >= winterAnalysisRetryAfter else { return }
+        guard let (data, status) = try? await api.get("/audio-analysis/\(id)"),
+              !Task.isCancelled, track?.id == id else { return }
+        // Some client IDs do not have this endpoint. Avoid probing it once per song.
+        if status == 403 || status == 429 {
+            winterAnalysisRetryAfter = Date().addingTimeInterval(30 * 60)
+        }
+        let analysis = status == 200 ? try? JSONDecoder().decode(WinterAudioAnalysis.self, from: data) : nil
+        winterAnalysis = (id, analysis)
+    }
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var lyricsTask: Task<Void, Never>?

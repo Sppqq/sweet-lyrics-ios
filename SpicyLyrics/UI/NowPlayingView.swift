@@ -23,6 +23,7 @@ struct NowPlayingView: View {
     @State private var skipCount = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if DEBUG
     @State private var chromeVisible = !UserDefaults.standard.bool(forKey: "demoHideChrome")
     #else
@@ -106,6 +107,12 @@ struct NowPlayingView: View {
                 }
                 .animation(.easeInOut(duration: 0.8), value: showVisualizer)
 
+                if showWinterWeather {
+                    WinterWeather(player: player, amount: settings.winterAmount, frost: settings.winterFrost,
+                                  analysis: player.winterAudioAnalysis)
+                        .transition(.opacity)
+                }
+
                 if landscape {
                     landscapeLayout(size)
                 } else {
@@ -150,6 +157,9 @@ struct NowPlayingView: View {
 
     private var playerPresentation: some View {
         playerLayout
+        .task(id: winterAnalysisID) {
+            if let id = winterAnalysisID { await player.loadWinterAudioAnalysis(for: id) }
+        }
         .sensoryFeedback(.impact(weight: .light), trigger: skipCount)
         .background { keyboardShortcuts }
         .statusBarHidden(!chromeVisible)
@@ -325,6 +335,17 @@ struct NowPlayingView: View {
 
     /// Low Power Mode, a hot phone, or the battery saver setting.
     private var reduced: Bool { settings.powerSaving || performance.constrained }
+
+    private var showWinterWeather: Bool {
+        guard scenePhase == .active, !tvMode, !reduced, player.winterSnowEnabled else { return false }
+        let animatedCover = settings.dynamicBackground && settings.background == .dynamic
+            && settings.appTheme == .cover && !showVisualizer && backgroundMotionArtwork == nil && !artworkCanvasActive
+        return settings.winterAlways || (animatedCover && !reduceMotion)
+    }
+
+    private var winterAnalysisID: String? {
+        showWinterWeather && settings.winterMusic ? player.track?.id : nil
+    }
 
     /// Where the floating window opens from and closes back onto: across the lyrics, with the
     /// window's line in focus on the app's active line, so the window seems to lift the lyrics

@@ -709,3 +709,13 @@
 "Источник" = "Source";
 "Крупнее Bloom на широком экране" = "Larger Bloom lyrics on wide screens";
 "В горизонтальном режиме и на телевизоре размер текста Bloom растёт с шириной окна." = "Bloom lyrics grow with the available width in landscape and on TV.";
+
+"Зимний режим" = "Winter mode";
+"Когда идёт снег" = "When to snow";
+"Только зимние песни" = "Winter songs only";
+"Плотность снега" = "Snow amount";
+"Снег реагирует на музыку" = "Snow reacts to music";
+"Иней по краям" = "Frost on the edges";
+"Снег поверх любого фона" = "Show snow over any background";
+"Ледяное свечение текста" = "Frosted lyrics";
+"Зимние песни определяются по названию трека и альбома. Если Spotify не отдаёт аудиоанализ, снег падает с обычной скоростью. Снег поверх любого фона также действует при уменьшении движения." = "Winter songs are recognized by track and album titles. Snow falls at a steady pace when Spotify audio analysis is unavailable. Showing snow over any background also overrides Reduce Motion.";

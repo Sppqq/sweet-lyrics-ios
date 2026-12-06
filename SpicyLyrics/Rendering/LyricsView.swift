@@ -109,7 +109,8 @@ struct LyricsView: View {
             translationScale: CGFloat(settings.translationScale),
             translationBrightness: settings.translationBrightness,
             weight: (LyricsWeight(rawValue: settings.lyricsWeight) ?? .bold).fontWeight,
-            refreshed: animator.refreshed
+            refreshed: animator.refreshed,
+            frosted: player.frostedLyrics
         )
     }
 

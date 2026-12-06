@@ -531,7 +531,46 @@ private struct BackgroundSettings: View {
                 SliderRow(title: String(localized: "Яркость туманности"), value: $settings.nebulaBrightness, range: 0...1, step: 0.01)
             }
 
+            if !settings.ttmlReviewer {
+                NavigationLink {
+                    WinterSettings()
+                        .settingsPage()
+                        .navigationTitle(String(localized: "Зимний режим"))
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label(String(localized: "Зимний режим"), systemImage: "snowflake")
+                }
+            }
+
             ResetSection(title: String(localized: "Вернуть фон по умолчанию")) { settings.resetBackground() }
+        }
+    }
+}
+
+private struct WinterSettings: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                Picker(String(localized: "Когда идёт снег"), selection: $settings.winterMode) {
+                    Text(String(localized: "Только зимние песни")).tag(WinterMode.winter)
+                    Text(String(localized: "Все песни")).tag(WinterMode.all)
+                    Text(String(localized: "Выключено")).tag(WinterMode.none)
+                }
+            }
+            Section {
+                SliderRow(title: String(localized: "Плотность снега"), value: $settings.winterAmount,
+                          range: 25...200, step: 25, format: { "\(Int($0))%" })
+                Toggle(String(localized: "Снег реагирует на музыку"), isOn: $settings.winterMusic)
+                Toggle(String(localized: "Иней по краям"), isOn: $settings.winterFrost)
+                Toggle(String(localized: "Снег поверх любого фона"), isOn: $settings.winterAlways)
+                Toggle(String(localized: "Ледяное свечение текста"), isOn: $settings.winterLyrics)
+            } footer: {
+                Text(String(localized: "Зимние песни определяются по названию трека и альбома. Если Spotify не отдаёт аудиоанализ, снег падает с обычной скоростью. Снег поверх любого фона также действует при уменьшении движения."))
+            }
+            .disabled(settings.winterMode == .none)
         }
     }
 }

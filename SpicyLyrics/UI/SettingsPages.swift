@@ -152,6 +152,7 @@ enum SettingsIndex {
             String(localized: "Тема"), String(localized: "Обложка на фоне"), String(localized: "Что на фоне"),
             String(localized: "Скорость движения"), String(localized: "Размытие"),
             String(localized: "Насыщенность цвета"), String(localized: "Затемнение"),
+            String(localized: "Зимний режим"), String(localized: "Плотность снега"), String(localized: "Иней по краям"),
         ]) + on(.playerScreen, [
             String(localized: "Язык приложения"), String(localized: "Прятать кнопки во время песни"),
             String(localized: "Большая обложка"), String(localized: "Строка текста под обложкой"),

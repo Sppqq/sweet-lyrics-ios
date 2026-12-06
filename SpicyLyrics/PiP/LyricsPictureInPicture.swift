@@ -414,6 +414,7 @@ struct PiPStyle: Equatable {
     var simple = false
     var centered = false
     var glow: Double = 1
+    var frostedLyrics = false
     var inactiveBrightness: Double = 1
     /// Distance blur multiplier, 0 when line blur is off.
     var blur: Double = 0
@@ -486,6 +487,7 @@ struct PiPSnapshot: @unchecked Sendable {
             style.simple = settings.effectiveSimpleLyrics
             style.centered = settings.centerLyrics
             style.glow = settings.glowStrength
+            style.frostedLyrics = player.frostedLyrics
             style.inactiveBrightness = settings.inactiveBrightness
             style.blur = settings.blurInactiveLines && settings.pipBlurLines && !reduced ? settings.blurStrength : 0
             style.textScale = CGFloat(settings.pipTextScale)
@@ -1168,7 +1170,7 @@ final class PiPFrameRenderer {
             if glow > 0.004 {
                 if glows == nil { glows = layout.glows }
                 if let glows, glows.indices.contains(p), let soft = glows[p] {
-                    context.fill(mask: soft, in: layout.glowRect(piece), white: CGFloat(glow) * 1.6)
+                    fillGlow(soft, in: layout.glowRect(piece), alpha: CGFloat(glow) * 1.6, frosted: style.frostedLyrics, context: context)
                 }
             }
             let edge = glyphRect.minX + CGFloat(glyph.gradient) * runWidth - piece.advance - piece.rect.minX
@@ -1178,6 +1180,17 @@ final class PiPFrameRenderer {
                                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             context.restoreGState()
+        }
+    }
+
+    private func fillGlow(_ mask: CGImage, in rect: CGRect, alpha: CGFloat, frosted: Bool, context: CGContext) {
+        if frosted {
+            context.fill(mask: mask, in: rect) { context, local in
+                context.setFillColor(red: 0.53, green: 0.82, blue: 1, alpha: min(1, alpha))
+                context.fill(local)
+            }
+        } else {
+            context.fill(mask: mask, in: rect, white: alpha)
         }
     }
 
@@ -1222,7 +1235,7 @@ final class PiPFrameRenderer {
             context.translateBy(x: rect.midX + shifts[p], y: rect.midY + CGFloat(glyph.yOffset) * row.fontSize)
             context.scaleBy(x: CGFloat(glyph.scale), y: CGFloat(glyph.scale))
             context.translateBy(x: -rect.midX, y: -rect.midY)
-            context.fill(mask: soft, in: layout.glowRect(piece), white: CGFloat(glow) * 1.6)
+            fillGlow(soft, in: layout.glowRect(piece), alpha: CGFloat(glow) * 1.6, frosted: style.frostedLyrics, context: context)
             context.restoreGState()
         }
     }

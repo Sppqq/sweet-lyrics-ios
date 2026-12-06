@@ -141,7 +141,8 @@ struct ArtworkLyricLine: View {
             lineSpacingScale: 1,
             translationScale: CGFloat(settings.translationScale),
             translationBrightness: settings.translationBrightness,
-            weight: (LyricsWeight(rawValue: settings.lyricsWeight) ?? .bold).fontWeight
+            weight: (LyricsWeight(rawValue: settings.lyricsWeight) ?? .bold).fontWeight,
+            frosted: player.frostedLyrics
         )
     }
 
