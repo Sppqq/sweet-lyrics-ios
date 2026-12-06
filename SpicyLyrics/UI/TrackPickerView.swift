@@ -15,6 +15,9 @@ struct TrackPickerView: View {
         }
     }
 
+    var inlineQueue = false
+    var closeInline: () -> Void = {}
+
     @Environment(PlayerModel.self) private var player
     @Environment(AppSettings.self) private var settings
     @EnvironmentObject private var auth: SpotifyAuth
@@ -42,8 +45,10 @@ struct TrackPickerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            tabBar
+            if !inlineQueue {
+                header
+                tabBar
+            }
             if tab == .search {
                 searchField
                     .padding(.horizontal, 16)
@@ -53,7 +58,7 @@ struct TrackPickerView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .glassSheetBackground()
+        .modifier(TrackPickerBackground(inlineQueue: inlineQueue))
         .overlay(alignment: .bottom) {
             if let queuedTitle {
                 Label(String(localized: "В очереди: \(queuedTitle)"), systemImage: "text.badge.checkmark")
@@ -79,7 +84,11 @@ struct TrackPickerView: View {
         }
         .sensoryFeedback(.success, trigger: queuedCount)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: tab)
+        .task(id: inlineQueue ? player.track?.id : nil) {
+            if inlineQueue { await load(.queue) }
+        }
         .task(id: tab) {
+            guard !inlineQueue else { return }
             if tab == .search {
                 searchFocused = results.isEmpty
             } else {
@@ -361,7 +370,7 @@ struct TrackPickerView: View {
         case .search:
             player.play(track, context: nil)
         }
-        dismiss()
+        if inlineQueue { closeInline() } else { dismiss() }
     }
 
     private func enqueue(_ track: TrackSummary) {
@@ -392,7 +401,10 @@ struct TrackPickerView: View {
         defer { loading = false }
         do {
             switch tab {
-            case .queue: queue = try await player.upcomingTracks()
+            case .queue:
+                let tracks = try await player.upcomingTracks()
+                guard !Task.isCancelled else { return }
+                queue = tracks
             case .recent: recent = try await player.recentTracks()
             case .search: break
             }
@@ -543,4 +555,11 @@ private struct RowAppear: ViewModifier {
 
 private extension View {
     func rowAppear(index: Int) -> some View { modifier(RowAppear(index: index)) }
+}
+
+private struct TrackPickerBackground: ViewModifier {
+    let inlineQueue: Bool
+    func body(content: Content) -> some View {
+        if inlineQueue { content } else { content.glassSheetBackground() }
+    }
 }

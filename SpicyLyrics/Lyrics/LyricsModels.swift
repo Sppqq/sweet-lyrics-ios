@@ -15,6 +15,7 @@ struct LyricSyllable: Codable, Hashable {
     var end: Double
     /// The next syllable belongs to the same word (no space between them).
     var joinsNext: Bool
+    var mergedParts: [LyricSyllable]? = nil
 }
 
 struct LyricLine: Codable, Hashable {
@@ -122,6 +123,7 @@ struct PreparedLine: Identifiable, Hashable {
     var leadID: Int?
     /// The line in its original language and script, what gets translated.
     var sourceText = ""
+    var romanization: String? = nil
 
     var isInterlude: Bool {
         if case .interlude = kind { return true }
@@ -139,6 +141,10 @@ struct PreparedLine: Identifiable, Hashable {
             return ""
         }
     }
+}
+
+enum SplitWordMode: String, CaseIterable {
+    case off, steady, full, held
 }
 
 struct PreparedLyrics: Hashable {
@@ -166,8 +172,8 @@ struct PreparedLyrics: Hashable {
     /// Join Split Words), so it fills as one word. `minimal` (Minimal Lyrics Mode) keeps a line
     /// lit until the next one starts when the gap is short, and only longer gaps get dots.
     /// `refreshed` (Refreshed Simple Lyrics) splits only short held words into letters.
-    init(document: LyricsDocument, romanized: Bool, simple: Bool = false, joinSplit: Bool = false,
-         minimal: Bool = false, refreshed: Bool = false, replacements: [String: String] = [:]) {
+    init(document: LyricsDocument, romanized: Bool, simple: Bool = false, joinSplit: SplitWordMode = .off,
+         minimal: Bool = false, refreshed: Bool = false, replacements: [String: String] = [:], romanizationBelow: Bool = false, keepSyllablePace: Bool = false) {
         let refreshed = simple && refreshed
         // `getLyricsBetweenShow()`: 5 s in Minimal Lyrics Mode.
         let interludeThreshold = minimal ? Self.minimalInterludeThreshold : Self.interludeThreshold
@@ -177,16 +183,39 @@ struct PreparedLyrics: Hashable {
         credits = document.credits ?? LyricsCredits(providedBy: document.sourceName)
 
         // Romanization: the API's own where it has one, otherwise done on the device.
-        let script = romanized ? Romanizer.script(of: document) : nil
+        let script = romanized || romanizationBelow ? Romanizer.script(of: document) : nil
         func roman(_ text: String, _ fromAPI: String?) -> String {
             guard romanized else { return text }
             return fromAPI ?? script.map { Romanizer.romanize(text, script: $0) } ?? text
         }
 
+        func subtitle(_ text: String, _ fromAPI: String?) -> String? {
+            guard romanizationBelow else { return nil }
+            let reading = fromAPI ?? script.map { Romanizer.romanize(text, script: $0) }
+            guard let reading, reading != text, !reading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return reading
+        }
+        func timedReading(_ syllables: [LyricSyllable]) -> String? {
+            guard syllables.contains(where: { $0.romanized != nil }) else { return nil }
+            return Self.plain(syllables.map {
+                var syllable = $0
+                syllable.text = $0.romanized ?? $0.text
+                return syllable
+            })
+        }
+
+        func prepareWords(_ syllables: [LyricSyllable], replacing replacement: String?) -> [PreparedWord] {
+            let pieces = Self.joinSplitWords(syllables, mode: joinSplit, simple: simple, refreshed: refreshed)
+            if let replacement { return Self.retimed(replacement, over: pieces, simple: simple) }
+            return Self.words(from: pieces, simple: simple, refreshed: refreshed, keepSyllablePace: keepSyllablePace) {
+                roman($0.text, $0.romanized)
+            }
+        }
+
         var result: [PreparedLine] = []
-        func append(_ start: Double, _ end: Double, _ opposite: Bool, _ kind: PreparedLineKind, source: String = "") {
+        func append(_ start: Double, _ end: Double, _ opposite: Bool, _ kind: PreparedLineKind, source: String = "", reading: String? = nil) {
             result.append(PreparedLine(id: result.count, start: start, end: end, oppositeAligned: opposite, kind: kind,
-                                       sourceText: source))
+                                       sourceText: source, romanization: subtitle(source, reading)))
         }
 
         let source = document.lines
@@ -194,7 +223,7 @@ struct PreparedLyrics: Hashable {
         case .static:
             for line in source {
                 append(0, 0, line.oppositeAligned,
-                       .static(text: replacements[line.text] ?? roman(line.text, line.romanizedText)), source: line.text)
+                       .static(text: replacements[line.text] ?? roman(line.text, line.romanizedText)), source: line.text, reading: line.romanizedText)
             }
         case .line, .syllable:
             if let first = source.first, first.start >= interludeThreshold {
@@ -210,28 +239,25 @@ struct PreparedLyrics: Hashable {
                     // own syllables (`Applyer/Synced/Syllable.ts`).
                     var leadID: Int?
                     let leadText = Self.plain(line.lead)
-                    let leadSyllables = joinSplit ? Self.joinSplitWords(line.lead) : line.lead
-                    let lead = replacements[leadText].map { Self.retimed($0, over: leadSyllables, simple: simple) }
-                        ?? Self.words(from: leadSyllables, simple: simple, refreshed: refreshed) { roman($0.text, $0.romanized) }
+                    let lead = prepareWords(line.lead, replacing: replacements[leadText])
                     if !lead.isEmpty {
                         leadID = result.count
                         append(line.lead.map(\.start).min() ?? line.start, line.lead.map(\.end).max() ?? line.end,
-                               line.oppositeAligned, .syllable(lead: lead, background: []), source: leadText)
+                               line.oppositeAligned, .syllable(lead: lead, background: []), source: leadText, reading: timedReading(line.lead))
                     }
-                    for original in line.backgroundVocals {
-                        let group = joinSplit ? Self.joinSplitWords(original) : original
-                        let words = replacements[Self.plain(group)].map { Self.retimed($0, over: group, simple: simple) }
-                            ?? Self.words(from: group, simple: simple, refreshed: refreshed) { roman($0.text, $0.romanized) }
+                    for group in line.backgroundVocals {
+                        let words = prepareWords(group, replacing: replacements[Self.plain(group)])
                         guard !words.isEmpty, let start = group.map(\.start).min(), let end = group.map(\.end).max() else { continue }
                         result.append(PreparedLine(id: result.count, start: start, end: end,
                                                    oppositeAligned: line.oppositeAligned,
                                                    kind: .syllable(lead: words, background: []),
-                                                   isBackground: true, leadID: leadID, sourceText: Self.plain(group)))
+                                                   isBackground: true, leadID: leadID, sourceText: Self.plain(group),
+                                                   romanization: subtitle(Self.plain(group), timedReading(group))))
                     }
                 } else {
                     append(line.start, line.end, line.oppositeAligned,
                            .line(text: replacements[line.text] ?? roman(line.text, line.romanizedText)),
-                           source: line.text)
+                           source: line.text, reading: line.romanizedText)
                 }
                 if index + 1 < source.count {
                     let next = source[index + 1]
@@ -281,21 +307,31 @@ struct PreparedLyrics: Hashable {
     /// split, since a joined word fills at one steady pace.
     private static let maxPaceRatio = 3.0
 
-    /// `JoinSplitWords.ts`: the parts of a split word back into one syllable. A word that doesn't
-    /// join cleanly (a gap, an uneven pace, a space inside, a trailing dash) stays split.
-    static func joinSplitWords(_ syllables: [LyricSyllable]) -> [LyricSyllable] {
+    /// The modes follow JoinSplitWords.ts from Spicy Lyrics 6.5.
+    static func joinSplitWords(_ syllables: [LyricSyllable], mode: SplitWordMode,
+                               simple: Bool = false, refreshed: Bool = false) -> [LyricSyllable] {
+        guard mode != .off else { return syllables }
+        let separators = "-‐‑‒–—―/"
         var joined: [LyricSyllable] = []
         var index = 0
         while index < syllables.count {
             var end = index
-            while syllables[end].joinsNext, end + 1 < syllables.count { end += 1 }
+            while syllables[end].joinsNext, end + 1 < syllables.count,
+                  syllables[end].text.last.map({ !separators.contains($0) }) == true,
+                  syllables[end + 1].text.first.map({ !separators.contains($0) }) == true { end += 1 }
             let run = Array(syllables[index...end])
-            if run.count > 1, canJoin(run) {
+            if run.count > 1, isSingleWord(run), mode != .steady || isSteady(run) {
                 let romanized = run.contains { $0.romanized != nil }
                     ? run.map { $0.romanized ?? $0.text }.joined() : nil
-                joined.append(LyricSyllable(text: run.map(\.text).joined(), romanized: romanized,
-                                            start: run[0].start, end: run.map(\.end).max() ?? run[0].end,
-                                            joinsNext: run[run.count - 1].joinsNext))
+                let word = LyricSyllable(text: run.map(\.text).joined(), romanized: romanized,
+                                         start: run[0].start, end: run.map(\.end).max() ?? run[0].end,
+                                         joinsNext: run[run.count - 1].joinsNext, mergedParts: run)
+                if mode == .held && prepare(text: word.text, start: word.start, end: word.end,
+                                            simple: simple, refreshed: refreshed).letters == nil {
+                    joined.append(contentsOf: run)
+                } else {
+                    joined.append(word)
+                }
             } else {
                 joined.append(contentsOf: run)
             }
@@ -304,15 +340,15 @@ struct PreparedLyrics: Hashable {
         return joined
     }
 
-    private static func canJoin(_ run: [LyricSyllable]) -> Bool {
+    private static func isSingleWord(_ run: [LyricSyllable]) -> Bool {
         func hasSpace(_ text: String?) -> Bool { text?.contains { $0.isWhitespace } ?? false }
         guard run.allSatisfy({ !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                  && !hasSpace($0.text) && !hasSpace($0.romanized) })
         else { return false }
-        // "Ah-" "ah-" "ah": a trailing dash marks a deliberate break.
-        if run.dropLast().contains(where: { $0.text.last.map { "-‐‑‒–—―".contains($0) } ?? false }) { return false }
-        // Scripts written without spaces: their "words" can run the whole line.
-        if run.contains(where: { isUnspacedScript($0.text) }) { return false }
+        return !run.contains { isUnspacedScript($0.text) }
+    }
+
+    private static func isSteady(_ run: [LyricSyllable]) -> Bool {
         for (previous, next) in zip(run, run.dropFirst()) where next.start - previous.end > maxJoinGap {
             return false
         }
@@ -346,7 +382,7 @@ struct PreparedLyrics: Hashable {
     }
 
     private static func words(from syllables: [LyricSyllable], simple: Bool, refreshed: Bool = false,
-                              display: (LyricSyllable) -> String) -> [PreparedWord] {
+                              keepSyllablePace: Bool, display: (LyricSyllable) -> String) -> [PreparedWord] {
         var words: [PreparedWord] = []
         var current: [PreparedSyllable] = []
         // Syllables are drawn left to right, so they must also light up left to right. Some
@@ -360,8 +396,26 @@ struct PreparedLyrics: Hashable {
             if !text.isEmpty {
                 let start = max(syllable.start, earliestStart)
                 earliestStart = start
-                current.append(prepare(text: text, start: start, end: max(syllable.end, start), simple: simple,
-                                       refreshed: refreshed))
+                var prepared = prepare(text: text, start: start, end: max(syllable.end, start), simple: simple,
+                                       refreshed: refreshed)
+                if keepSyllablePace, let parts = syllable.mergedParts, let letters = prepared.letters,
+                   parts.map(display).joined() == text {
+                    var previousStart = start
+                    prepared.letters = parts.flatMap { part in
+                        let characters = Array(display(part))
+                        guard !characters.isEmpty else { return [PreparedLetter]() }
+                        let partStart = max(previousStart, part.start)
+                        let duration = max(0, part.end - partStart)
+                        let interval = duration / Double(characters.count)
+                        previousStart = partStart + duration
+                        return characters.enumerated().map { index, character in
+                            PreparedLetter(text: String(character), start: partStart + Double(index) * interval,
+                                           end: partStart + Double(index + 1) * interval)
+                        }
+                    }
+                    if prepared.letters?.count != letters.count { prepared.letters = letters }
+                }
+                current.append(prepared)
             }
             if !syllable.joinsNext, !current.isEmpty {
                 words.append(PreparedWord(syllables: current))

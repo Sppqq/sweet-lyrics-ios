@@ -39,17 +39,28 @@ final class LyricsService {
         Task.detached(priority: .background) { cache.prune() }
     }
 
-    func lyrics(for track: TrackInfo, ignoreCache: Bool = false) async -> LyricsLookupResult {
+    func lyrics(for track: TrackInfo, ignoreCache: Bool = false, trace: LyricsLoadTrace) async -> LyricsLookupResult {
         // The user's own TTML wins over every online source (the extension's Local DB).
-        if let document = local.document(for: track.id) { return .found(document) }
+        let localStart = ProcessInfo.processInfo.systemUptime
+        let localDocument = local.document(for: track.id)
+        trace.record(.local, since: localStart)
+        if let localDocument { return .found(localDocument) }
         if !ignoreCache {
+            let memoryStart = ProcessInfo.processInfo.systemUptime
             if let hit = memory[track.id] {
-                if !hit.isNoLyricsPlaceholder { return .found(hit) }
+                if !hit.isNoLyricsPlaceholder {
+                    trace.record(.memoryCache, since: memoryStart)
+                    return .found(hit)
+                }
                 memory.removeValue(forKey: track.id)
             }
+            trace.record(.memoryCache, since: memoryStart)
             // Off the main thread: a big document takes a moment to decode.
             let cache = cache, id = track.id
-            switch await Task.detached(priority: .userInitiated, operation: { cache.read(id) }).value {
+            let diskStart = ProcessInfo.processInfo.systemUptime
+            let cached = await Task.detached(priority: .userInitiated, operation: { cache.read(id) }).value
+            trace.record(.diskCache, since: diskStart)
+            switch cached {
             case .hit(let document):
                 memory[track.id] = document
                 return .found(document)
@@ -65,10 +76,17 @@ final class LyricsService {
         var confirmedInstrumental = false
 
         let appleMusic = track.id.hasPrefix("am:")
-        let spicyID: String? = appleMusic ? await spotifyID(for: track) : track.id
+        let spicyID: String?
+        if appleMusic {
+            let matchStart = ProcessInfo.processInfo.systemUptime
+            spicyID = await spotifyID(for: track)
+            trace.record(.spotifyMatch, since: matchStart)
+        } else {
+            spicyID = track.id
+        }
         if !track.isLocal, let spicyID {
             do {
-                if let document = try await fetchSpicy(trackID: spicyID) {
+                if let document = try await fetchSpicy(trackID: spicyID, trace: trace) {
                     // Spicy Lyrics answered "no words": a later LRCLIB failure must not turn it into an error.
                     if document.isNoLyricsPlaceholder { confirmedInstrumental = true } else {
                         remember(document, for: track.id)
@@ -84,7 +102,7 @@ final class LyricsService {
 
         if settings.useLRCLibFallback || appleMusic {
             do {
-                switch try await fetchLRCLib(track) {
+                switch try await fetchLRCLib(track, trace: trace) {
                 case .document(let document) where !document.isNoLyricsPlaceholder:
                     remember(document, for: track.id)
                     return .found(document)
@@ -196,6 +214,26 @@ final class LyricsService {
         Task.detached(priority: .utility) { cache.write(document, for: id) }
     }
 
+    private func requestData(_ request: URLRequest, stage: LyricsLoadStats.Stage,
+                             trace: LyricsLoadTrace) async throws -> (Data, HTTPURLResponse?) {
+        let start = ProcessInfo.processInfo.systemUptime
+        do {
+            let (data, response) = try await session.data(for: request)
+            let http = response as? HTTPURLResponse
+            trace.record(stage, since: start, response: http, bytes: data.count)
+            return (data, http)
+        } catch {
+            trace.record(stage, since: start)
+            throw error
+        }
+    }
+
+    private func spotifyToken(refresh: Bool = false, trace: LyricsLoadTrace) async throws -> String {
+        let start = ProcessInfo.processInfo.systemUptime
+        defer { trace.record(.spotifyAuthorization, since: start) }
+        return try await auth.accessToken(forceRefresh: refresh)
+    }
+
     // MARK: Spicy Lyrics
 
     private enum SpicyError: LocalizedError, HTTPStatusError {
@@ -223,13 +261,13 @@ final class LyricsService {
     /// With a personal client key this uses the public `/v1/lyrics/{id}` endpoint (what the
     /// Android app uses). Without one it falls back to the `/query` endpoint the Spicetify
     /// extension uses, authenticated by the user's Spotify token.
-    private func fetchSpicy(trackID: String) async throws -> LyricsDocument? {
+    private func fetchSpicy(trackID: String, trace: LyricsLoadTrace) async throws -> LyricsDocument? {
         for attempt in 0..<4 {
             let outcome: SpicyOutcome
             if let key = settings.validSpicyKey {
-                outcome = try await spicyV1(trackID: trackID, key: key)
+                outcome = try await spicyV1(trackID: trackID, key: key, trace: trace)
             } else {
-                outcome = try await spicyQuery(trackID: trackID)
+                outcome = try await spicyQuery(trackID: trackID, trace: trace)
             }
             switch outcome {
             case .document(let document): return document
@@ -237,7 +275,9 @@ final class LyricsService {
             case .queued(let wait):
                 // The server accepted the request and is fetching the lyrics; poll again.
                 guard attempt < 3 else { throw SpicyError.http(503, String(localized: "в очереди")) }
+                let start = ProcessInfo.processInfo.systemUptime
                 try await Task.sleep(for: .seconds(min(max(wait, 2), 10)))
+                trace.record(.queueWait, since: start)
             }
         }
         return nil
@@ -249,16 +289,17 @@ final class LyricsService {
         case queued(Double)
     }
 
-    private func spicyV1(trackID: String, key: String) async throws -> SpicyOutcome {
+    private func spicyV1(trackID: String, key: String, trace: LyricsLoadTrace) async throws -> SpicyOutcome {
         var request = URLRequest(url: Self.spicyHost.appendingPathComponent("v1/lyrics").appendingPathComponent(trackID))
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("SpicyLyrics-iOS/\(Self.appVersion)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await session.data(for: request)
-        let http = response as? HTTPURLResponse
+        let (data, http) = try await requestData(request, stage: .spicyV1, trace: trace)
         let status = http?.statusCode ?? 0
 
         switch status {
         case 200:
+            let parseStart = ProcessInfo.processInfo.systemUptime
+            defer { trace.record(.parse, since: parseStart) }
             guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SpicyError.malformed }
             if let inner = JSONLoose.double(root["Status"]), Int(inner) != 200 { return .missing }
             guard let body = root["Body"] as? [String: Any] else { throw SpicyError.malformed }
@@ -274,8 +315,8 @@ final class LyricsService {
         }
     }
 
-    private func spicyQuery(trackID: String) async throws -> SpicyOutcome {
-        var token = try await auth.accessToken()
+    private func spicyQuery(trackID: String, trace: LyricsLoadTrace) async throws -> SpicyOutcome {
+        var token = try await spotifyToken(trace: trace)
         for retry in 0..<2 {
             var request = URLRequest(url: Self.spicyHost.appendingPathComponent("query"))
             request.httpMethod = "POST"
@@ -289,18 +330,19 @@ final class LyricsService {
             ]
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-            let (data, response) = try await session.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let (data, response) = try await requestData(request, stage: .spicyQuery, trace: trace)
+            let status = response?.statusCode ?? 0
             guard status == 200 else {
                 // The token may have just expired on Spotify's side: one more try on a fresh one,
                 // as the extension does since 6.3.
                 if status == 401, retry == 0 {
-                    token = try await auth.accessToken(forceRefresh: true)
+                    token = try await spotifyToken(refresh: true, trace: trace)
                     continue
                 }
                 if status == 401 || status == 403 { throw SpicyError.unauthorized }
                 throw SpicyError.http(status, Self.apiMessage(data))
             }
+            let parseStart = ProcessInfo.processInfo.systemUptime
             guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SpicyError.malformed }
             let jobs = JSONLoose.objects(root["queries"])
             guard let job = jobs.first(where: { ($0["operationId"] as? String) == "0" }) ?? jobs.first,
@@ -310,6 +352,7 @@ final class LyricsService {
             let innerStatus = Int(JSONLoose.double(result["httpStatus"]) ?? 0)
             switch innerStatus {
             case 200:
+                defer { trace.record(.parse, since: parseStart) }
                 var payload: Any? = result["data"]
                 if let packed = payload as? [Any] { payload = try ObjPack.unpack(packed) }
                 guard let lyrics = payload as? [String: Any] else { return .missing }
@@ -319,7 +362,7 @@ final class LyricsService {
             case 503:
                 return .queued(4)
             case 401 where retry == 0:
-                token = try await auth.accessToken(forceRefresh: true)
+                token = try await spotifyToken(refresh: true, trace: trace)
                 continue
             case 401, 403:
                 throw SpicyError.unauthorized
@@ -345,7 +388,7 @@ final class LyricsService {
         case missing
     }
 
-    private func fetchLRCLib(_ track: TrackInfo) async throws -> LRCLibOutcome {
+    private func fetchLRCLib(_ track: TrackInfo, trace: LyricsLoadTrace) async throws -> LRCLibOutcome {
         var components = URLComponents(string: "https://lrclib.net/api/get")!
         components.queryItems = [
             .init(name: "track_name", value: track.title),
@@ -355,8 +398,8 @@ final class LyricsService {
         ]
         var request = URLRequest(url: components.url!)
         request.setValue("SpicyLyrics-iOS/\(Self.appVersion) (https://github.com/Spikerko/spicy-lyrics)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, response) = try await requestData(request, stage: .lrclib, trace: trace)
+        let status = response?.statusCode ?? 0
         if status == 404 { return .missing }
         guard status == 200 else { throw SpicyError.http(status, nil) }
 
@@ -365,6 +408,8 @@ final class LyricsService {
             let plainLyrics: String?
             let instrumental: Bool?
         }
+        let parseStart = ProcessInfo.processInfo.systemUptime
+        defer { trace.record(.parse, since: parseStart) }
         let payload = try JSONDecoder().decode(Payload.self, from: data)
         if payload.instrumental == true {
             return .instrumental

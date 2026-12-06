@@ -18,6 +18,7 @@ struct DynamicBackground: View {
     var canvasURL: URL? = nil
     /// Big artwork mode can request Canvas independently of the lyrics background.
     var canvasOverride = false
+    var motionArtworkURL: URL? = nil
     let animated: Bool
     /// The flow slows to a tenth while the song is paused.
     var playing = true
@@ -36,7 +37,11 @@ struct DynamicBackground: View {
     @State private var canvasReady = false
 
     var body: some View {
-        if let gradient = settings.appTheme.gradient, !canvasOverride {
+        if settings.ttmlReviewer {
+            Color(red: 0.07, green: 0.07, blue: 0.08)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        } else if let gradient = settings.appTheme.gradient, !canvasOverride, motionArtworkURL == nil {
             // A fixed theme: no cover, nothing moving.
             Rectangle().fill(gradient)
                 .ignoresSafeArea()
@@ -57,11 +62,16 @@ struct DynamicBackground: View {
     private var coverMoves: Bool { animated && style != .cover && !coverHidden }
 
     private var coverHidden: Bool {
-        covered || (canvasShown && canvasReady) || (style == .artist && artistImage != nil && image != nil)
+        covered || (videoURL != nil && canvasReady) || (style == .artist && artistImage != nil && image != nil)
     }
 
     /// A video needs more darkening than a blurred cover for white text to read on it.
-    private var canvasShown: Bool { (canvasOverride || (settings.showCanvas && settings.dynamicBackground)) && RemoteConfig.shared.values.canvas && canvasURL != nil }
+    private var videoURL: URL? {
+        if let motionArtworkURL { return motionArtworkURL }
+        guard canvasOverride || (settings.showCanvas && settings.dynamicBackground),
+              RemoteConfig.shared.values.canvas else { return nil }
+        return canvasURL
+    }
 
     private var coverBackground: some View {
         ZStack {
@@ -78,23 +88,23 @@ struct DynamicBackground: View {
                 ArtistPhotoBackground(image: artistImage, blur: blur, saturation: saturation)
                     .transition(.opacity)
             }
-            if canvasShown, let canvasURL {
+            if let videoURL {
                 // Propose the entire background size to UIKit, including the safe areas.
                 // AVPlayerLayer then crops the portrait video to fill that rectangle.
                 GeometryReader { geometry in
-                    CanvasVideoView(url: canvasURL, playing: playing && !covered) { ready in canvasReady = ready }
+                    CanvasVideoView(url: videoURL, playing: playing && !covered) { ready in canvasReady = ready }
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                 }
-                    .id(canvasURL)
+                    .id(videoURL)
                     .saturation(saturation)
                     .transition(.opacity)
                     .onDisappear { canvasReady = false }
             }
-            Color.black.opacity(canvasShown ? 1 - min(1, max(0, settings.canvasBrightness)) : dim)
+            Color.black.opacity(videoURL != nil && canvasReady ? 1 - min(1, max(0, settings.canvasBrightness)) : dim)
         }
         .animation(.easeInOut(duration: 0.8), value: artistImage)
-        .animation(.easeInOut(duration: 0.8), value: canvasURL)
+        .animation(.easeInOut(duration: 0.8), value: videoURL)
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }

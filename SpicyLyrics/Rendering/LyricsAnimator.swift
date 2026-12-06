@@ -68,7 +68,7 @@ struct LineVisual: Equatable {
 // MARK: - Animation curves (values from Spicy Lyrics' LyricsAnimator.ts)
 
 private enum Curves {
-    static let scale = CubicSpline([(0, 0.95), (0.7, 1.0505), (1, 1)])
+    static let scale = CubicSpline([(0, 0.95), (0.7, 1.04), (1, 1)])
     static let yOffset = CubicSpline([(0, 1.0 / 100), (0.9, -(1.0 / 60)), (1, 0)])
     static let glow = CubicSpline([(0, 0), (0.15, 1), (0.6, 1), (1, 0)])
     static let letterScale = CubicSpline([(0, 0.95), (0.7, 1.175), (1, 1)])
@@ -413,7 +413,7 @@ final class LyricsAnimator {
         self.simple = simple
         self.minimal = minimal
         self.refreshed = simple && refreshed
-        springs = lyrics.lines.map { Self.makeSprings($0, minimal: minimal) }
+        springs = lyrics.lines.map { Self.makeSprings($0, minimal: minimal, simple: simple) }
         visuals = lyrics.lines.map(Self.makeVisual)
         if self.refreshed {
             for line in lyrics.lines {
@@ -790,7 +790,8 @@ final class LyricsAnimator {
                     group.start = first.start
                     group.end = last.end
                     stepSyllable(group, &store, &visual, time: time, dt: dt, snap: snap)
-                    stepLetters(group, letters, &store, &visual, time: time, dt: dt, snap: snap)
+                    stepLetters(group, letters, &store, &visual, time: time, dt: dt, snap: snap,
+                                wordEnd: words[w].syllables.last?.end ?? syllable.end)
                 } else {
                     stepSyllable(syllable, &store, &visual, time: time, dt: dt, snap: snap)
                 }
@@ -844,7 +845,7 @@ final class LyricsAnimator {
     }
 
     private func stepLetters(_ syllable: PreparedSyllable, _ letters: [PreparedLetter], _ store: inout SyllableSprings,
-                             _ visual: inout SyllableVisual, time: Double, dt: Double, snap: Bool) {
+                             _ visual: inout SyllableVisual, time: Double, dt: Double, snap: Bool, wordEnd: Double) {
         let wordState = ElementState(time, syllable.start, syllable.end)
 
         var activeLetter = -1
@@ -882,12 +883,11 @@ final class LyricsAnimator {
                 targetGlow = Curves.glow.at(1)
                 gradient = 1
             case .active:
-                if activeLetter >= 0 {
+                if simple, activeLetter >= 0 {
                     // Proximity falloff around the letter being sung.
-                    let count = simple ? wordProgress : activeProgress
-                    let baseScale = scaleCurve.at(count) * (simple ? strength.scale : 1)
-                    let baseY = yCurve.at(count) * (simple ? strength.yOffset : 1)
-                    let baseGlow = Curves.glow.at(count) * (simple ? strength.glow : 1)
+                    let baseScale = scaleCurve.at(wordProgress) * strength.scale
+                    let baseY = yCurve.at(wordProgress) * strength.yOffset
+                    let baseGlow = Curves.glow.at(wordProgress) * strength.glow
                     let d = Double(abs(k - activeLetter))
                     let falloff = max(0, 1 / (1 + pow(d, 2.8)))
                     let glowFalloff = max(0, 1 / (1 + d * 0.9))
@@ -897,18 +897,20 @@ final class LyricsAnimator {
                 }
                 switch letterState {
                 case .notSung:
-                    if !simple {
-                        targetScale = restScale
-                        targetY = restY
-                        targetGlow = restGlow
-                    }
                     gradient = unlit
                 case .sung:
-                    if activeLetter == -1 { targetGlow = Curves.sungLetterGlow }
+                    if simple, activeLetter == -1 { targetGlow = Curves.sungLetterGlow }
                     gradient = 1
                 case .active:
                     gradient = k == activeLetter ? unlit + 1.2 * easeSinOut(activeProgress) : unlit
                 }
+            }
+
+            if !simple {
+                let ownProgress = progress(time, letter.start, letter.end)
+                targetScale = scaleCurve.at(ownProgress)
+                targetY = yCurve.at(ownProgress)
+                targetGlow = min(1, Curves.glow.at(progress(time, letter.start, wordEnd)))
             }
 
             var springs = store.letters[k]
@@ -925,14 +927,17 @@ final class LyricsAnimator {
 
     // MARK: Construction
 
-    private static func makeSprings(_ line: PreparedLine, minimal: Bool) -> LineSprings {
+    private static func makeSprings(_ line: PreparedLine, minimal: Bool, simple: Bool) -> LineSprings {
         func syllableSprings(_ words: [PreparedWord]) -> [[SyllableSprings]] {
             words.map { word in
                 word.syllables.map { syllable in
                     SyllableSprings(
-                        glyph: GlyphSprings(scale: Curves.scale.at(0), yOffset: Curves.yOffset.at(0), glow: Curves.glow.at(0)),
+                        glyph: GlyphSprings(scale: Curves.scale.at(0), yOffset: Curves.yOffset.at(0), glow: Curves.glow.at(0),
+                                            yDamping: simple ? Curves.yOffsetDamping : 0.52),
                         letters: (syllable.letters ?? []).map { _ in
-                            GlyphSprings(scale: Curves.letterScale.at(0), yOffset: Curves.letterYOffset.at(0), glow: Curves.glow.at(0))
+                            GlyphSprings(scale: Curves.letterScale.at(0), yOffset: Curves.letterYOffset.at(0), glow: Curves.glow.at(0),
+                                         scaleDamping: simple ? Curves.scaleDamping : 0.8,
+                                         yDamping: simple ? Curves.yOffsetDamping : 0.75)
                         }
                     )
                 }

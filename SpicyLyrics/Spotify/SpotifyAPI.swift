@@ -10,6 +10,9 @@ struct TrackInfo: Equatable, Hashable {
     var duration: Double
     var artworkURL: URL?
     var isLocal: Bool
+    var releaseYear: String? = nil
+    var albumURI: String? = nil
+    var timingOffsetKey: String { uri == "music:" ? "music:" + id : uri }
 
     var artistLine: String { artists.joined(separator: ", ") }
 }
@@ -52,6 +55,7 @@ struct PlaybackSnapshot {
     var deviceType: String?
     /// `timestamp`: when the playback state last changed (play, pause, seek, new song), Unix seconds.
     var stateChangedAt: Double?
+    var repeatsTrack = false
 }
 
 enum SpotifyAPIError: LocalizedError {
@@ -166,7 +170,8 @@ final class SpotifyAPI {
             contextURI: payload.context?.uri,
             deviceName: payload.device?.name,
             deviceType: payload.device?.type,
-            stateChangedAt: payload.timestamp.map { Double($0) / 1000 }
+            stateChangedAt: payload.timestamp.map { Double($0) / 1000 },
+            repeatsTrack: payload.repeat_state == "track"
         )
     }
 
@@ -181,8 +186,16 @@ final class SpotifyAPI {
             album: item.album?.name ?? "",
             duration: Double(item.duration_ms ?? 0) / 1000,
             artworkURL: (images.first { ($0.width ?? 0) >= 300 } ?? images.first).flatMap { URL(string: $0.url) },
-            isLocal: item.is_local ?? false
+            isLocal: item.is_local ?? false,
+            releaseYear: item.album?.release_date.flatMap(Self.releaseYear),
+            albumURI: item.album?.uri
         )
+    }
+
+    private static func releaseYear(_ date: String) -> String? {
+        let year = date.prefix(4)
+        guard year.count == 4, year.allSatisfy({ "0123456789".contains($0) }) else { return nil }
+        return String(year)
     }
 
     /// One song's details (cover, names), for a track App Remote announced.
@@ -392,7 +405,12 @@ final class SpotifyAPI {
     private struct ItemPayload: Decodable {
         struct Image: Decodable { let url: String; let width: Int? }
         struct Artist: Decodable { let name: String }
-        struct Album: Decodable { let name: String?; let uri: String?; let images: [Image]? }
+        struct Album: Decodable {
+            let name: String?
+            let uri: String?
+            let images: [Image]?
+            let release_date: String?
+        }
         struct Show: Decodable { let name: String? }
         let id: String?
         let uri: String?
@@ -409,6 +427,7 @@ final class SpotifyAPI {
     private struct PlaybackPayload: Decodable {
         struct Device: Decodable { let name: String?; let type: String? }
         let progress_ms: Int?
+        let repeat_state: String?
         let timestamp: Int64?
         let is_playing: Bool
         let currently_playing_type: String?

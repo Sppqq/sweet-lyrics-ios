@@ -27,7 +27,7 @@ struct ArtworkLyricLine: View {
         self.settings = settings
         self.fontSize = fontSize
         self.frame = frame
-        _animator = State(initialValue: LyricsAnimator(lyrics: lyrics, simple: settings.simpleLyricsMode))
+        _animator = State(initialValue: LyricsAnimator(lyrics: lyrics, simple: settings.effectiveSimpleLyrics))
     }
 
     var body: some View {
@@ -132,7 +132,7 @@ struct ArtworkLyricLine: View {
             fontSize: fontSize,
             cqw: max(width, 1) / 100,
             hasDuets: settings.duetLinePadding && animator.lyrics.lines.contains(where: \.oppositeAligned),
-            simple: settings.simpleLyricsMode,
+            simple: settings.effectiveSimpleLyrics,
             centered: false,
             font: LyricsFontChoice(stored: settings.lyricsFont),
             blurScale: 0,
@@ -141,12 +141,13 @@ struct ArtworkLyricLine: View {
             lineSpacingScale: 1,
             translationScale: CGFloat(settings.translationScale),
             translationBrightness: settings.translationBrightness,
-            weight: (LyricsWeight(rawValue: settings.lyricsWeight) ?? .bold).fontWeight
+            weight: (LyricsWeight(rawValue: settings.lyricsWeight) ?? .bold).fontWeight,
+            frosted: player.frostedLyrics
         )
     }
 
     private func translation(_ line: PreparedLine) -> String? {
-        guard settings.translateLyrics, !settings.translationReplaces else { return nil }
+        guard settings.effectiveTranslation, !settings.translationReplaces else { return nil }
         return player.translations[line.sourceText]
     }
 }
