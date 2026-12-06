@@ -21,7 +21,7 @@ enum TTMLParser {
     }
 
     static func parse(_ text: String, sourceName: String) throws -> LyricsDocument {
-        guard let root = XMLTree.parse(Data(text.utf8)) else { throw ParseError.notXML }
+        guard let root = XMLTree.parse(Data(text.replacingOccurrences(of: "&nbsp;", with: "&#160;").utf8)) else { throw ParseError.notXML }
         guard let tt = root.name == "tt" ? root : root.first(named: "tt") else { throw ParseError.notTTML }
 
         let songwriters = tt.all(named: "songwriter").map { $0.text.trimmed }.filter { !$0.isEmpty }
@@ -50,10 +50,10 @@ enum TTMLParser {
 
             switch kind {
             case .syllable:
-                let lead = syllables(in: p.children, stripParentheses: false)
+                let lead = syllables(in: p.children, stripParentheses: false, fallbackEnd: end)
                 let backgroundGroups = p.children.compactMap(\.element)
                     .filter { $0.name == "span" && $0.attributes["ttm:role"] == "x-bg" }
-                    .map { syllables(in: $0.children, stripParentheses: true) }
+                    .map { syllables(in: $0.children, stripParentheses: true, fallbackEnd: $0.attributes["end"].flatMap(seconds) ?? end) }
                     .filter { !$0.isEmpty }
                 let background = backgroundGroups.flatMap { $0 }
                 if lead.isEmpty && background.isEmpty { continue }
@@ -104,7 +104,16 @@ enum TTMLParser {
     }
 
     /// `buildSyllables`: one syllable per timed vocal span among `siblings`.
-    private static func syllables(in siblings: [XMLTree.Child], stripParentheses: Bool) -> [LyricSyllable] {
+    private static func syllables(in siblings: [XMLTree.Child], stripParentheses: Bool, fallbackEnd: Double?) -> [LyricSyllable] {
+        var nextStart: Double?
+        var nextStarts = [Int: Double]()
+        for index in siblings.indices.reversed() {
+            if let nextStart { nextStarts[index] = nextStart }
+            if let span = siblings[index].element, isVocalSpan(span),
+               let start = span.attributes["begin"].flatMap(seconds) {
+                nextStart = start
+            }
+        }
         var result: [LyricSyllable] = []
         for (index, child) in siblings.enumerated() {
             guard let span = child.element, isVocalSpan(span) else { continue }
@@ -112,9 +121,9 @@ enum TTMLParser {
             var text = raw.trimmed
             if stripParentheses { text = text.replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "").trimmed }
             guard !text.isEmpty,
-                  let start = span.attributes["begin"].flatMap(seconds),
-                  let end = span.attributes["end"].flatMap(seconds)
+                  let start = span.attributes["begin"].flatMap(seconds)
             else { continue }
+            let end = span.attributes["end"].flatMap(seconds) ?? nextStarts[index] ?? fallbackEnd ?? start
 
             // Joined only when the next node is a vocal span right against this one.
             var joins = false

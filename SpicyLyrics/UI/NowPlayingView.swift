@@ -12,6 +12,7 @@ struct NowPlayingView: View {
     @Environment(LyricsPictureInPicture.self) private var pip
     @State private var showSettings = false
     @State private var showPicker = false
+    @State private var inlineQueue: Bool?
     @State private var pickerDetent: PresentationDetent = .medium
     @State private var showSetupGuide = false
     @State private var showOwnLyrics = false
@@ -33,6 +34,7 @@ struct NowPlayingView: View {
     @State private var headerHeight: CGFloat = 76
     /// Frames of the nebula, for the FPS badge where the lyrics would be.
     @State private var nebulaFrames = FrameRateCounter()
+    @State private var upNextHeight: CGFloat = 0
     @State private var controlsHeight: CGFloat = 250
     @State private var landscapeControlsHeight: CGFloat = 150
     @State private var isLandscape = false
@@ -79,6 +81,7 @@ struct NowPlayingView: View {
                     artistImage: player.artistImage,
                     canvasURL: player.canvasURL,
                     canvasOverride: artworkCanvasActive,
+                    motionArtworkURL: backgroundMotionArtwork,
                     animated: settings.dynamicBackground && !reduced && !tvMode,
                     playing: player.isPlaying && scenePhase == .active && !reduced && !tvMode,
                     dim: settings.backgroundDim,
@@ -152,6 +155,7 @@ struct NowPlayingView: View {
         .statusBarHidden(!chromeVisible)
         .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
         .task(id: AutoHideKey(tick: interactionTick, eligible: canAutoHide)) { await autoHideAfterDelay() }
+        .onChange(of: player.track?.id) { _, _ in inlineQueue = nil }
         .onChange(of: player.isPlaying) { _, playing in
             // Pausing brings the controls back, like Apple Music (not in lyrics-only mode).
             if !playing && !lyricsOnly { showChrome() }
@@ -217,9 +221,13 @@ struct NowPlayingView: View {
     var body: some View {
         playerPresentation
         .onChange(of: settings.showRomanization) { _, _ in player.settingsChanged() }
+        .onChange(of: settings.romanizationBelow) { _, _ in player.settingsChanged() }
         .onChange(of: settings.simpleLyricsMode) { _, _ in player.settingsChanged() }
-        .onChange(of: settings.joinSplitWords) { _, _ in player.settingsChanged() }
+        .onChange(of: settings.splitWordMode) { _, _ in player.settingsChanged() }
+        .onChange(of: settings.keepSyllablePace) { _, _ in player.settingsChanged() }
         .onChange(of: settings.artworkCanvas) { _, _ in player.loadBackgroundVisuals() }
+        .onChange(of: settings.motionArtwork) { _, _ in player.loadBackgroundVisuals() }
+        .onChange(of: player.track?.albumURI) { _, _ in player.loadBackgroundVisuals() }
         .onChange(of: settings.showCanvas) { _, _ in player.loadBackgroundVisuals() }
         .onChange(of: settings.backgroundStyle) { _, _ in player.loadBackgroundVisuals() }
         .onChange(of: settings.dynamicBackground) { _, _ in player.loadBackgroundVisuals() }
@@ -376,7 +384,7 @@ struct NowPlayingView: View {
 
     /// The experimental visualizer fills in for lyrics hidden by the user's choice.
     private var showVisualizer: Bool {
-        CoverVisualizer.isSupported && !tvMode && !artworkCanvasActive
+        CoverVisualizer.isSupported && !tvMode && !artworkCanvasActive && backgroundMotionArtwork == nil
             && ((bigArtworkShown && settings.artworkBackground == ArtworkBackground.nebula.rawValue)
                 || (lyricsHidden && settings.hiddenLyricsView == HiddenLyricsView.visualizer.rawValue))
     }
@@ -391,6 +399,14 @@ struct NowPlayingView: View {
         bigArtworkShown && settings.artworkCanvas && RemoteConfig.shared.values.canvas && player.canvasURL != nil
     }
 
+    private var backgroundMotionArtwork: URL? {
+        guard settings.motionArtwork, !tvMode, let url = player.motionArtworkURL else { return nil }
+        let canvasShown = artworkCanvasActive || (settings.showCanvas && settings.dynamicBackground && player.canvasURL != nil)
+        if canvasShown && settings.preferCanvas { return nil }
+        if bigArtworkShown { return settings.motionArtworkStage ? url : nil }
+        return settings.motionArtworkBackground && settings.dynamicBackground && settings.background == .dynamic ? url : nil
+    }
+
     /// Synced lyrics for the line under the big cover.
     private var artworkLyrics: PreparedLyrics? {
         guard settings.artworkLyricLine, case .loaded(let lyrics) = player.lyricsState,
@@ -402,6 +418,7 @@ struct NowPlayingView: View {
     private var backgroundOnly: Bool { isLandscape && lyricsHidden }
 
     private var canAutoHide: Bool {
+        if player.supportsSpotifyFeatures && (inlineQueue ?? automaticQueue) { return false }
         guard chromeVisible, !tvMode, !showSettings, !showPicker, !showSetupGuide, !showOwnLyrics, explainSong == nil else { return false }
         return lyricsOnly || backgroundOnly || (settings.autoHideControls && player.isPlaying && lyricsLoaded)
     }
@@ -686,7 +703,7 @@ struct NowPlayingView: View {
 
     /// The cover filling whatever size it is offered.
     private func artworkFill(cornerRadius: CGFloat) -> some View {
-        Group {
+        ZStack {
             if let artwork = player.artwork {
                 Image(uiImage: artwork).resizable().scaledToFill()
             } else {
@@ -697,6 +714,14 @@ struct NowPlayingView: View {
                         .frame(width: geometry.size.width, height: geometry.size.height)
                 }
                 .background(.white.opacity(0.1))
+            }
+            if settings.motionArtwork, (!bigArtworkShown || backgroundMotionArtwork == nil), !artworkCanvasActive,
+               scenePhase == .active, !reduced, let url = player.motionArtworkURL {
+                GeometryReader { geometry in
+                    CanvasVideoView(url: url, playing: player.isPlaying)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+                .allowsHitTesting(false)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -813,7 +838,10 @@ struct NowPlayingView: View {
 
     private var subtitle: String {
         switch player.content {
-        case .track(let track): return track.artistLine
+        case .track(let track):
+            guard let year = track.releaseYear, settings.releaseYearPlacement != "off" else { return track.artistLine }
+            if track.artistLine.isEmpty { return year }
+            return settings.releaseYearPlacement == "before" ? year + " · " + track.artistLine : track.artistLine + " · " + year
         case .episode(_, let show, _): return show
         default: return player.statusMessage ?? (player.supportsSpotifyFeatures ? String(localized: "Ожидание Spotify…") : String(localized: "Ожидание Apple Music…"))
         }
@@ -857,7 +885,27 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func phoneLyricsArea(topInset: CGFloat, bottomInset: CGFloat, horizontalPadding: CGFloat) -> some View {
-        if bigArtworkShown || lyricsHidden {
+        let queueShown = player.supportsSpotifyFeatures && (inlineQueue ?? automaticQueue)
+        if queueShown {
+            VStack(spacing: 8) {
+                HStack {
+                    Button {
+                        inlineQueue = false
+                    } label: {
+                        Label(String(localized: "Текст песни"), systemImage: "quote.bubble")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                    Text(String(localized: "Очередь"))
+                        .font(.headline)
+                }
+                .padding(.horizontal, horizontalPadding)
+                TrackPickerView(inlineQueue: true, closeInline: { inlineQueue = false })
+            }
+            .padding(.top, topInset + 8)
+            .padding(.bottom, bottomInset)
+        } else if bigArtworkShown || lyricsHidden {
             ZStack {
                 Color.clear
                 if bigArtworkShown {
@@ -880,8 +928,78 @@ struct NowPlayingView: View {
                 }
             }
         } else {
-            visibleLyricsArea(topInset: topInset, bottomInset: bottomInset, horizontalPadding: horizontalPadding)
+            let showQueueButton = chromeVisible && player.supportsSpotifyFeatures && player.track != nil
+            let footerInset = bottomInset + (showQueueButton ? 48 : 0)
+            visibleLyricsArea(topInset: topInset, bottomInset: footerInset + upNextHeight, horizontalPadding: horizontalPadding)
+                .overlay(alignment: .bottomTrailing) {
+                    if showQueueButton {
+                        Button {
+                            showChrome()
+                            inlineQueue = true
+                        } label: {
+                            Label(String(localized: "Очередь"), systemImage: "list.bullet")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .glassCapsule(.pressable)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, horizontalPadding)
+                        .padding(.bottom, bottomInset + 8)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if settings.showUpNext, player.supportsSpotifyFeatures, let next = player.nextTrack {
+                        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                            let remaining = (player.track?.duration ?? 0) - player.playbackPosition()
+                            let visible = player.isPlaying && !player.repeatsTrack && remaining > 0 && remaining <= 30
+                            if visible {
+                                nextUpCard(next)
+                                    .padding(.leading, horizontalPadding)
+                                    .padding(.bottom, footerInset + 8)
+                            }
+                            Color.clear.frame(width: 0, height: 0)
+                                .onChange(of: visible, initial: true) { _, show in upNextHeight = show ? 58 : 0 }
+                        }
+                    }
+                }
+                .onChange(of: player.nextTrack, initial: true) { _, next in
+                    if next == nil { upNextHeight = 0 }
+                }
+                .onChange(of: settings.showUpNext) { _, show in if !show { upNextHeight = 0 } }
+                .onDisappear { upNextHeight = 0 }
         }
+    }
+
+    private var automaticQueue: Bool {
+        guard settings.queueWithoutLyrics else { return false }
+        if case .notFound = player.lyricsState { return true }
+        return false
+    }
+
+    private func nextUpCard(_ next: TrackSummary) -> some View {
+        HStack(spacing: 9) {
+            AsyncImage(url: next.thumbnailURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "music.note")
+            }
+            .frame(width: 34, height: 34)
+            .background(.white.opacity(0.1))
+            .clipShape(.rect(cornerRadius: 5))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(String(localized: "Далее")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text(next.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if !next.artistLine.isEmpty {
+                    Text(next.artistLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .glassCapsule()
+        .accessibilityElement(children: .combine)
+        .allowsHitTesting(false)
     }
 
     /// The cover, as big as the free space allows, over the nebula; optionally one synced line
@@ -901,7 +1019,7 @@ struct NowPlayingView: View {
             let side = max(0, min(geometry.size.width - margin * 2, freeHeight - margin * 2 - lineHeight - gap, 720))
             let blockTop = topInset + freeHeight / 2 - (side + gap + lineHeight) / 2
             ZStack(alignment: .topLeading) {
-                if !artworkCanvasActive {
+                if !artworkCanvasActive && backgroundMotionArtwork == nil {
                     ZStack {
                         artworkFill(cornerRadius: max(10, side * 0.035))
                             .id(player.artworkID)
@@ -920,7 +1038,7 @@ struct NowPlayingView: View {
                 // Moves itself along with the cover (see `ArtworkLyricLine`).
                 if let lyrics {
                     ArtworkLyricLine(lyrics: lyrics, player: player, settings: settings, fontSize: lineFont,
-                                     frame: CGRect(x: (geometry.size.width - side) / 2, y: artworkCanvasActive ? topInset + freeHeight - lineHeight - margin : blockTop + side + gap,
+                                     frame: CGRect(x: (geometry.size.width - side) / 2, y: (artworkCanvasActive || backgroundMotionArtwork != nil) ? topInset + freeHeight - lineHeight - margin : blockTop + side + gap,
                                                    width: side, height: lineHeight))
                         .id(player.lyricsRevision)
                         .transition(.opacity)

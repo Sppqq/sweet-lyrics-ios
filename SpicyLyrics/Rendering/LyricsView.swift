@@ -8,7 +8,9 @@ struct LyricsView: View {
     let settings: AppSettings
     /// Height (points) hidden under the header / controls; lyrics fade out before reaching them.
     var topInset: CGFloat = 0
-    var bottomInset: CGFloat = 0
+    private let controlsInset: CGFloat
+    private var bottomInset: CGFloat { controlsInset + pinnedHeight }
+    @State private var pinnedHeight: CGFloat = 0
     var horizontalPadding: CGFloat = 24
     /// Go easy on the GPU (Low Power Mode, a hot phone or the user's choice): 30 fps, no line blur.
     var reduced = false
@@ -60,7 +62,7 @@ struct LyricsView: View {
         self.player = player
         self.settings = settings
         self.topInset = topInset
-        self.bottomInset = bottomInset
+        self.controlsInset = bottomInset
         self.horizontalPadding = horizontalPadding
         self.reduced = reduced
         self.fontScale = fontScale
@@ -122,7 +124,7 @@ struct LyricsView: View {
     private static let userScrollCooldown: TimeInterval = 0.75
 
     private var frameInterval: Double {
-        // Unsynced lyrics never move by themselves: a few frames a second notice a seek.
+        // Unsynced lyrics need only a few updates per second for estimated scrolling.
         if shown.kind == .static { return 1.0 / 4 }
         if !player.isPlaying { return 1.0 / 15 }
         var target = max(15, settings.lyricsFrameRate)
@@ -136,43 +138,50 @@ struct LyricsView: View {
         GeometryReader { geometry in
             let typography = typography(width: geometry.size.width - horizontalPadding * 2)
             let anchor = anchor(height: geometry.size.height)
+            let autoScroll = shown.kind != .static || settings.scrollUnsynced
+            let pinned = settings.pinnedCredits != "off"
             ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    TimelineView(.animation(minimumInterval: frameInterval)) { _ in
-                        let now = MediaClock.now()
-                        let _ = settings.showLyricsFPS ? frameCounter.tick(now) : ()
-                        let _ = governor.note(now, interval: frameInterval, throttled: throttled) { value in
-                            // Not during the update: the timeline's schedule changes with it.
-                            DispatchQueue.main.async { throttled = value }
-                        }
-                        let _ = animator.step(position: player.position(at: now) + clockOffset, now: now,
-                                              blurEnabled: settings.blurInactiveLines && !userScrolling && !reduced,
-                                              frameInterval: frameInterval, options: animatorOptions)
-                        let focus = animator.focusIndex
-                        // Early scroll: the line the scroll follows is the one that starts shortly.
-                        let scrollFocus = settings.earlyScroll && shown.kind != .static && !animator.lyrics.lines.isEmpty
-                            ? LyricsAnimator.focus(in: animator.lyrics.lines,
-                                                   at: player.position(at: now) + clockOffset + settings.earlyScrollMs / 1000)
-                            : focus
-                        let visuals = animator.visuals
+                TimelineView(.animation(minimumInterval: frameInterval)) { _ in
+                    let now = MediaClock.now()
+                    let _ = settings.showLyricsFPS ? frameCounter.tick(now) : ()
+                    let _ = governor.note(now, interval: frameInterval, throttled: throttled) { value in
+                        // Not during the update: the timeline's schedule changes with it.
+                        DispatchQueue.main.async { throttled = value }
+                    }
+                    let _ = animator.step(position: player.position(at: now) + clockOffset, now: now,
+                                          blurEnabled: settings.blurInactiveLines && !userScrolling && !reduced,
+                                          frameInterval: frameInterval, options: animatorOptions)
+                    let focus = animator.focusIndex
+                    // Early scroll: the line the scroll follows is the one that starts shortly.
+                    let position = player.position(at: now) + clockOffset
+                    let scrollFocus = shown.kind == .static && settings.scrollUnsynced
+                        ? unsyncedFocus(at: position)
+                        : settings.earlyScroll && shown.kind != .static && !animator.lyrics.lines.isEmpty
+                        ? LyricsAnimator.focus(in: animator.lyrics.lines,
+                                               at: player.position(at: now) + clockOffset + settings.earlyScrollMs / 1000)
+                        : focus
+                    let visuals = animator.visuals
+                    let focusFrame = culling.frame(of: scrollFocus)
+                    let focusVisible = focusFrame.map { $0.maxY > topInset && $0.minY < geometry.size.height - bottomInset } ?? false
 
-                        let _ = culling.sync(CullingKey(typography: typography, topInset: topInset, bottomInset: bottomInset,
-                                                        translated: settings.translateLyrics && !settings.translationReplaces
-                                                            ? player.translations.count : -1))
-                        // No spacing of its own: each row brings the gap above it (see `ownsGap`).
+                    let _ = culling.sync(CullingKey(typography: typography, topInset: topInset, bottomInset: bottomInset,
+                                                    translated: settings.translateLyrics && !settings.translationReplaces
+                                                        ? player.translations.count : -1))
+                    // No spacing of its own: each row brings the gap above it (see `ownsGap`).
+                    ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(shown.lines) { line in
                                 row(line, visual: visuals[line.id], typography: typography, focus: focus,
                                     viewport: geometry.size.height)
                                     .id(line.id)
                             }
-                            // Spicy Lyrics always credits the writers and whoever synced the lyrics.
-                            LyricsCreditsView(lyrics: shown, lyricSize: typography.fontSize,
-                                              refined: settings.refinedCredits,
-                                              followLastLine: settings.creditsFollowLastLine && !settings.centerLyrics,
-                                              allSung: shown.kind == .static
-                                                  || player.position(at: now) + clockOffset >= (shown.lines.last?.end ?? 0))
-                                .padding(.top, typography.lineSpacing)
+                            if !pinned {
+                                LyricsCreditsView(lyrics: shown, lyricSize: typography.fontSize,
+                                                  refined: settings.refinedCredits,
+                                                  followLastLine: settings.creditsFollowLastLine && !settings.centerLyrics,
+                                                  allSung: shown.kind == .static || position >= (shown.lines.last?.end ?? 0))
+                                    .padding(.top, typography.lineSpacing)
+                            }
                         }
                         .padding(.horizontal, horizontalPadding)
                         .padding(.vertical, geometry.size.height * 0.6)
@@ -186,7 +195,7 @@ struct LyricsView: View {
                             onBackgroundTap()
                         }
                         .onChange(of: scrollFocus) { _, newFocus in
-                            guard shown.kind != .static, !userScrolling, Date() >= resumeAutoScrollAt else { return }
+                            guard autoScroll, !userScrolling, Date() >= resumeAutoScrollAt else { return }
                             // After a seek or a gap (back from the background or PiP) jump to the
                             // line: gliding across half the song would show it was ever behind.
                             // Smooth Scrolling off: the lyrics jump to the line, like the extension's default.
@@ -205,25 +214,56 @@ struct LyricsView: View {
                             animator.step(position: player.position(at: now) + clockOffset, now: now,
                                           blurEnabled: settings.blurInactiveLines && !userScrolling && !reduced,
                                           options: animatorOptions)
-                            guard shown.kind != .static, !userScrolling else { return }
-                            proxy.scrollTo(animator.focusIndex, anchor: anchor)
+                            guard autoScroll, !userScrolling else { return }
+                            proxy.scrollTo(shown.kind == .static ? unsyncedFocus(at: player.position(at: now) + clockOffset)
+                                           : animator.focusIndex, anchor: anchor)
                         }
                         // The visible area changes when the controls show or hide: re-centre.
                         .onChange(of: anchor.y) { _, _ in
-                            guard shown.kind != .static, !userScrolling else { return }
+                            guard autoScroll, !userScrolling, Date() >= resumeAutoScrollAt else { return }
                             withAnimation(scrollAnimation) {
-                                proxy.scrollTo(animator.focusIndex, anchor: anchor)
+                                proxy.scrollTo(scrollFocus, anchor: anchor)
                             }
                         }
                         .task {
-                            guard shown.kind != .static else { return }
+                            guard autoScroll else { return }
                             try? await Task.sleep(for: .milliseconds(80))
-                            proxy.scrollTo(animator.focusIndex, anchor: anchor)
+                            guard !Task.isCancelled else { return }
+                            proxy.scrollTo(scrollFocus, anchor: anchor)
+                        }
+                    }
+                    .modifier(ScrollInteractionObserver(onChange: scrollInteraction))
+                    .mask(EdgeFade(top: topInset, bottom: bottomInset))
+                    .overlay(alignment: .topTrailing) {
+                        if held == nil && settings.scrollToActive && autoScroll && !focusVisible && !shown.lines.isEmpty
+                            && (userScrolling || Date() < resumeAutoScrollAt || focusFrame != nil) {
+                            Button {
+                                resumeAutoScrollAt = .distantPast
+                                withAnimation(scrollAnimation) { proxy.scrollTo(scrollFocus, anchor: anchor) }
+                            } label: {
+                                Image(systemName: "scope")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(12)
+                                    .glassCircle()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(String(localized: "Вернуться к текущей строке"))
+                            .padding(.top, topInset + (settings.showSyncIndicator ? 40 : 6))
+                            .padding(.trailing, horizontalPadding)
                         }
                     }
                 }
-                .modifier(ScrollInteractionObserver(onChange: scrollInteraction))
-                .mask(EdgeFade(top: topInset, bottom: bottomInset))
+                .overlay(alignment: .bottom) {
+                    if pinned {
+                        LyricsCreditsView(lyrics: shown, lyricSize: min(typography.fontSize, 32),
+                                          refined: settings.refinedCredits, showWriters: settings.pinnedCredits == "full")
+                            .padding(.horizontal, horizontalPadding)
+                            .padding(.bottom, 8)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pinnedHeight = $0 }
+                            .padding(.bottom, controlsInset)
+                    }
+                }
+                .onChange(of: pinned) { _, value in if !value { pinnedHeight = 0 } }
                 // The held line's menu: everything behind it goes soft.
                 .blur(radius: held == nil ? 0 : 12)
                 .scaleEffect(held == nil ? 1 : 0.985)
@@ -294,6 +334,13 @@ struct LyricsView: View {
         }
     }
 
+    private func unsyncedFocus(at position: Double) -> Int {
+        guard let duration = player.track?.duration, duration.isFinite, duration > 0,
+              position.isFinite, !shown.lines.isEmpty else { return 0 }
+        let progress = clamp(position / duration, 0, 1)
+        return min(shown.lines.count - 1, Int(progress * Double(shown.lines.count)))
+    }
+
     /// The user started or stopped dragging the lyrics.
     private func scrollInteraction(_ interacting: Bool) {
         userScrolling = interacting
@@ -346,8 +393,10 @@ extension LyricsView {
                 Color.clear.frame(height: height)
             } else {
                 LyricLineView(line: line, visual: visual, typography: typography,
-                              translation: settings.translateLyrics && !settings.translationReplaces
-                                  ? player.translations[line.sourceText] : nil,
+                              translation: [
+                                  line.romanization,
+                                  settings.translateLyrics && !settings.translationReplaces ? player.translations[line.sourceText] : nil
+                              ].compactMap { $0 }.joined(separator: "\n").nilIfBlank,
                               ownsGap: true)
                     .equatable()
                     .contentShape(Rectangle())
@@ -406,7 +455,7 @@ extension LyricsView {
 
     private func seekTarget(_ line: PreparedLine) -> Double {
         let lead = settings.seekFadeCompensation ? Self.seekFadeCompensation : 0
-        return max(0, line.start - lead - settings.timingOffsetMs / 1000 + player.appliedOutputLatency)
+        return max(0, line.start - lead - player.lyricsTimingOffset + player.appliedOutputLatency)
     }
 
     /// The held line shrinks towards its own side.
@@ -674,6 +723,7 @@ private struct LyricsCreditsView: View {
     var followLastLine = false
     /// The refined credits stay dim, like a line still to come, until the last line is sung.
     var allSung = true
+    var showWriters = true
 
     private var credits: LyricsCredits { lyrics.credits }
     /// A little larger than on desktop, for a phone screen (as the Android port does).
@@ -685,7 +735,7 @@ private struct LyricsCreditsView: View {
     var body: some View {
         if refined {
             let size = max(14, lyricSize * 0.34 * 1.2)
-            RefinedCreditsView(lyrics: lyrics, size: size, trailing: trailing)
+            RefinedCreditsView(lyrics: lyrics, size: size, trailing: trailing, showWriters: showWriters)
                 .opacity(allSung ? 1 : 0.55)
                 .animation(.easeOut(duration: 0.4), value: allSung)
                 // Closer to the last line than the old lines: the song's footnote.
@@ -697,7 +747,7 @@ private struct LyricsCreditsView: View {
 
     private var legacy: some View {
         VStack(alignment: trailing ? .trailing : .leading, spacing: lyricSize * 0.25) {
-            if !lyrics.songwriters.isEmpty {
+            if showWriters && !lyrics.songwriters.isEmpty {
                 Text("Written by: " + lyrics.songwriters.joined(separator: ", "))
                     .font(.system(size: max(14, lyricSize * 0.47), weight: .semibold))
                     .foregroundStyle(.white.opacity(0.7))
@@ -735,6 +785,7 @@ private struct RefinedCreditsView: View {
     let lyrics: PreparedLyrics
     let size: CGFloat
     let trailing: Bool
+    let showWriters: Bool
     @Environment(\.openURL) private var openURL
 
     private static let text = Color.white.opacity(0.7)
@@ -750,7 +801,7 @@ private struct RefinedCreditsView: View {
 
     var body: some View {
         VStack(alignment: alignment, spacing: size * 0.3) {
-            if !lyrics.songwriters.isEmpty {
+            if showWriters && !lyrics.songwriters.isEmpty {
                 (Text("Written by ").foregroundColor(Self.muted)
                     + Text(lyrics.songwriters.joined(separator: ", ")).foregroundColor(Self.text))
                     .font(.system(size: size, weight: .semibold))

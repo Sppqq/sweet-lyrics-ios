@@ -28,7 +28,12 @@ final class PlayerModel {
     /// The first artist's photo, for the "Фото артиста" background (Spotify only).
     private(set) var artistImage: UIImage?
     /// The song's Canvas loop, for the "Canvas" background (Spotify only).
+    private(set) var motionArtworkURL: URL?
+    @ObservationIgnored private var motionArtworkTask: Task<Void, Never>?
+    @ObservationIgnored private var motionAlbumURI: String?
     private(set) var canvasURL: URL?
+    private(set) var repeatsTrack = false
+    private(set) var nextTrack: TrackSummary?
     @ObservationIgnored private var visualsTask: Task<Void, Never>?
     @ObservationIgnored private var canvasTask: Task<Void, Never>?
     @ObservationIgnored private var canvasKey = ""
@@ -50,6 +55,7 @@ final class PlayerModel {
         let deadline: CFTimeInterval
         let translations: [String: String]
         let documentRevision: Int
+        let trackURI: String
     }
     private var outgoingLyrics: OutgoingLyrics?
     @ObservationIgnored private var transitionTask: Task<Void, Never>?
@@ -97,13 +103,14 @@ final class PlayerModel {
     @ObservationIgnored private var preparedShape = PreparedShape()
 
     private struct PreparedShape: Equatable {
-        var joinSplit = false
+        var joinSplit: SplitWordMode = .off
+        var keepSyllablePace = false
         var minimal = false
         var refreshed = false
     }
 
     private var currentShape: PreparedShape {
-        PreparedShape(joinSplit: settings.joinSplitWords, minimal: settings.minimalLyricsMode,
+        PreparedShape(joinSplit: settings.splitWordMode, keepSyllablePace: settings.keepSyllablePace, minimal: settings.minimalLyricsMode,
                       refreshed: settings.refreshedSimpleLyrics)
     }
     /// Translations the shown lyrics were built with (replace mode), to rebuild only on change.
@@ -273,14 +280,19 @@ final class PlayerModel {
 
     // MARK: Clock
 
+    var lyricsTimingOffset: Double {
+        let uri = outgoingLyrics?.trackURI ?? track?.timingOffsetKey
+        return (settings.timingOffsetMs + (uri.map { settings.songOffset(for: $0) } ?? 0)) / 1000
+    }
+
     /// Lyrics clock in seconds at media time `now`: playback position plus the user's offset,
     /// minus the audio output's delay when Spotify plays on this phone (Bluetooth headphones).
     func position(at now: CFTimeInterval = MediaClock.now()) -> Double {
         if let outgoing = outgoingLyrics {
             return min(outgoing.duration, outgoing.position + max(0, min(now, outgoing.deadline) - outgoing.startedAt))
-                + settings.timingOffsetMs / 1000 - appliedOutputLatency
+                + lyricsTimingOffset - appliedOutputLatency
         }
-        return playbackPosition(at: now) + settings.timingOffsetMs / 1000 - appliedOutputLatency
+        return playbackPosition(at: now) + lyricsTimingOffset - appliedOutputLatency
     }
 
     @discardableResult
@@ -316,7 +328,8 @@ final class PlayerModel {
         let position = playbackPosition(at: now)
         outgoingLyrics = OutgoingLyrics(lyrics: prepared, position: position, startedAt: now,
                                         duration: track.duration, deadline: now + hold,
-                                        translations: currentTranslations, documentRevision: currentDocumentRevision)
+                                        translations: currentTranslations, documentRevision: currentDocumentRevision,
+                                        trackURI: track.timingOffsetKey)
         lyricsRevision += 1
         SyncLog.shared.add("transition", "holding previous lyrics \(hold.s3) s")
         transitionTask = Task { [weak self] in
@@ -517,6 +530,7 @@ final class PlayerModel {
         }
         statusMessage = nil
         notePing(roundTrip)
+        repeatsTrack = snapshot.repeatsTrack
         contextURI = snapshot.contextURI
         deviceName = snapshot.deviceName
         // A "Smartphone" device is (almost always) this iPhone: its audio route delay applies.
@@ -1225,7 +1239,9 @@ final class PlayerModel {
         let generation = sourceGeneration
         do {
             try await api.addToQueue(track.uri)
-            return generation == sourceGeneration
+            guard generation == sourceGeneration else { return false }
+            lookAhead()
+            return true
         } catch {
             guard generation == sourceGeneration else { return false }
             SyncLog.shared.add("control", "add to queue failed: \(error.localizedDescription)")
@@ -1397,6 +1413,8 @@ final class PlayerModel {
             try? await Task.sleep(for: .seconds(config.lookaheadDelay))
             guard let self, !Task.isCancelled, self.track?.uri == current.uri,
                   let queue = try? await self.api.queue() else { return }
+            guard !Task.isCancelled, self.track?.uri == current.uri, self.supportsSpotifyFeatures else { return }
+            self.nextTrack = queue.first
             let upcoming = queue.prefix(depth).compactMap(Self.trackInfo)
             self.upcomingIDs = upcoming.map(\.id)
             for info in upcoming where self.lookahead[info.id] == nil {
@@ -1437,6 +1455,8 @@ final class PlayerModel {
             skipExemptURI = uri
             exemptNextSongUntil = 0
         }
+        nextTrack = nil
+        lookaheadTask?.cancel()
         translations = [:]
         lyricsTask?.cancel()
         lyricsTask = nil
@@ -1462,6 +1482,7 @@ final class PlayerModel {
     /// artist-photo background, even when the background's own Canvas switch is off.
     func loadBackgroundVisuals() {
         loadCanvasVisual()
+        loadMotionArtwork()
         guard settings.dynamicBackground, settings.background == .artist, supportsSpotifyFeatures,
               case .track(let info) = content, !info.isLocal, !info.id.hasPrefix("am:") else {
             visualsTask?.cancel()
@@ -1487,6 +1508,21 @@ final class PlayerModel {
             if self.artistImages.count > 40 { self.artistImages.removeAll() }
             self.artistImages[key] = image
             self.artistImage = image
+        }
+    }
+
+    private func loadMotionArtwork() {
+        let uri = settings.motionArtwork && supportsSpotifyFeatures ? track?.albumURI : nil
+        guard uri != motionAlbumURI else { return }
+        motionAlbumURI = uri
+        motionArtworkTask?.cancel()
+        motionArtworkURL = nil
+        guard let uri else { return }
+        motionArtworkTask = Task { [weak self] in
+            guard let self else { return }
+            let url = try? await self.api.motionArtworkURL(albumURI: uri)
+            guard !Task.isCancelled, self.motionAlbumURI == uri else { return }
+            self.motionArtworkURL = url
         }
     }
 
@@ -1613,8 +1649,11 @@ final class PlayerModel {
         prepare(document)
     }
 
+    @ObservationIgnored private var preparedRomanizationBelow = false
+
     private func prepare(_ document: LyricsDocument) {
-        preparedRomanized = settings.showRomanization
+        preparedRomanized = settings.showRomanization && !settings.romanizationBelow
+        preparedRomanizationBelow = settings.showRomanization && settings.romanizationBelow
         preparedSimple = settings.simpleLyricsMode
         preparedShape = currentShape
         preparedReplacements = replacements
@@ -1622,13 +1661,15 @@ final class PlayerModel {
         lyricsState = .loaded(PreparedLyrics(document: document, romanized: preparedRomanized,
                                              simple: preparedSimple, joinSplit: preparedShape.joinSplit,
                                              minimal: preparedShape.minimal, refreshed: preparedShape.refreshed,
-                                             replacements: preparedReplacements))
+                                             replacements: preparedReplacements,
+                                             romanizationBelow: preparedRomanizationBelow, keepSyllablePace: preparedShape.keepSyllablePace))
     }
 
     /// Re-prepares the current lyrics after a display setting (or a replacing translation) changed.
     func settingsChanged() {
         guard let rawLyrics,
-              preparedRomanized != settings.showRomanization || preparedSimple != settings.simpleLyricsMode
+              preparedRomanized != (settings.showRomanization && !settings.romanizationBelow) || preparedSimple != settings.simpleLyricsMode
+                || preparedRomanizationBelow != (settings.showRomanization && settings.romanizationBelow)
                 || preparedShape != currentShape || preparedReplacements != replacements
         else { return }
         prepare(rawLyrics)

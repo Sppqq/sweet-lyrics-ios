@@ -299,7 +299,15 @@ private struct FontLinesSettings: View {
             }
 
             Section {
-                Toggle(String(localized: "Склеивать слова из слогов"), isOn: $settings.joinSplitWords)
+                Picker(String(localized: "Склеивать слова из слогов"), selection: $settings.splitWordMode) {
+                    Text(String(localized: "Выключено")).tag(SplitWordMode.off)
+                    Text(String(localized: "Все слова")).tag(SplitWordMode.full)
+                    Text(String(localized: "Ровно спетые")).tag(SplitWordMode.steady)
+                    Text(String(localized: "Протяжные")).tag(SplitWordMode.held)
+                }
+                if settings.splitWordMode != .off {
+                    Toggle(String(localized: "Сохранять темп слогов"), isOn: $settings.keepSyllablePace)
+                }
                 Toggle(String(localized: "Отступ дуэтов"), isOn: $settings.duetLinePadding)
             } header: {
                 Text(String(localized: "Строки"))
@@ -325,6 +333,7 @@ private struct ScrollSettings: View {
                 if settings.smoothScrolling {
                     SliderRow(title: String(localized: "Скорость прокрутки"), value: $settings.scrollSpeed, range: 0.5...3, step: 0.25)
                 }
+                Toggle(String(localized: "Кнопка возврата к строке"), isOn: $settings.scrollToActive)
                 Toggle(String(localized: "Раннее пролистывание"), isOn: $settings.earlyScroll)
                 if settings.earlyScroll {
                     SliderRow(title: String(localized: "Время раннего пролистывания"), value: $settings.earlyScrollMs,
@@ -359,6 +368,11 @@ private struct CreditsSettings: View {
             }
 
             Section {
+                Picker(String(localized: "Закрепить титры"), selection: $settings.pinnedCredits) {
+                    Text(String(localized: "Выключено")).tag("off")
+                    Text(String(localized: "Без авторов")).tag("source")
+                    Text(String(localized: "Полностью")).tag("full")
+                }
                 Toggle(String(localized: "Титры за последним исполнителем"), isOn: $settings.creditsFollowLastLine)
             } footer: {
                 Text(String(localized: "Если песня кончается дуэтной строкой справа, авторы и источник текста встают под неё."))
@@ -374,7 +388,19 @@ private struct EffectsSettings: View {
         @Bindable var settings = settings
         Form {
             Section {
-                Toggle("Simple Lyrics Mode", isOn: $settings.simpleLyricsMode)
+                Picker(String(localized: "Стиль анимации"), selection: Binding(
+                    get: { !settings.simpleLyricsMode ? "spring" : settings.refreshedSimpleLyrics ? "bloom" : "simple" },
+                    set: { style in
+                        settings.simpleLyricsMode = style != "spring"
+                        settings.refreshedSimpleLyrics = style == "bloom"
+                    }
+                )) {
+                    Text("Spring").tag("spring")
+                    Text("Bloom").tag("bloom")
+                    if settings.simpleLyricsMode && !settings.refreshedSimpleLyrics {
+                        Text("Simple").tag("simple")
+                    }
+                }
             } footer: {
                 Text(String(localized: "Спокойная анимация из оригинального расширения: слова не подпрыгивают и не светятся, заливка мягче."))
             }
@@ -546,6 +572,12 @@ private struct LanguageSettings: View {
         Form {
             Section {
                 Toggle(String(localized: "Романизация"), isOn: $settings.showRomanization)
+                if settings.showRomanization {
+                    Picker(String(localized: "Положение романизации"), selection: $settings.romanizationBelow) {
+                        Text(String(localized: "Под строкой")).tag(true)
+                        Text(String(localized: "Вместо строки")).tag(false)
+                    }
+                }
             } footer: {
                 Text(String(localized: "Латиница вместо японского, китайского, корейского, кириллицы и греческого. Делается прямо на телефоне."))
             }
@@ -618,6 +650,23 @@ private struct InterfaceSettings: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
+            Section {
+                Picker(String(localized: "Год выпуска"), selection: $settings.releaseYearPlacement) {
+                    Text(String(localized: "Выключено")).tag("off")
+                    Text(String(localized: "Перед исполнителем")).tag("before")
+                    Text(String(localized: "После исполнителя")).tag("after")
+                }
+            }
+
+            Section {
+                Toggle(String(localized: "Анимированные обложки"), isOn: $settings.motionArtwork)
+                if settings.motionArtwork {
+                    Toggle(String(localized: "Анимированная обложка на фоне"), isOn: $settings.motionArtworkBackground)
+                    Toggle(String(localized: "Анимированная обложка на весь экран"), isOn: $settings.motionArtworkStage)
+                    Toggle(String(localized: "Предпочитать Spotify Canvas"), isOn: $settings.preferCanvas)
+                }
+            }
+
             Section {
                 Picker(String(localized: "Язык"), selection: $settings.appLanguage) {
                     Text(String(localized: "Как на телефоне")).tag("system")
@@ -905,6 +954,7 @@ private struct SyncSettings: View {
     @EnvironmentObject private var auth: SpotifyAuth
 
     @State private var bundleCopied = false
+    @State private var editSongOffset = false
 
     var body: some View {
         @Bindable var settings = settings
@@ -964,12 +1014,45 @@ private struct SyncSettings: View {
             }
 
             Section {
-                VStack(alignment: .leading) {
-                    Text(String(localized: "Сдвиг текста: \(Int(settings.timingOffsetMs)) мс"))
-                    Slider(value: $settings.timingOffsetMs, in: -1500...1500, step: 50)
+                let uri = player.track?.timingOffsetKey
+                let songURI = editSongOffset ? uri : nil
+                let limit = AppSettings.timingOffsetLimit
+                let offset = Binding<Double> {
+                    songURI.map { settings.songOffset(for: $0) } ?? settings.timingOffsetMs
+                } set: { value in
+                    guard value.isFinite else { return }
+                    let clamped = clamp(value.rounded(), -limit, limit)
+                    if let songURI {
+                        settings.setSongOffset(clamped, for: songURI)
+                    } else {
+                        settings.timingOffsetMs = clamped
+                    }
                 }
-                Button(String(localized: "Сбросить сдвиг")) { settings.timingOffsetMs = 0 }
-                    .disabled(settings.timingOffsetMs == 0)
+                if uri != nil {
+                    Picker(String(localized: "Сдвиг текста"), selection: $editSongOffset) {
+                        Text(String(localized: "Все песни")).tag(false)
+                        Text(String(localized: "Эта песня")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                LabeledContent(String(localized: "Миллисекунды")) {
+                    TextField("0", value: offset, format: .number.grouping(.never))
+                        .keyboardType(.numbersAndPunctuation)
+                        .multilineTextAlignment(.trailing)
+                }
+                Slider(value: offset, in: -limit...limit, step: 10)
+                    .accessibilityLabel(String(localized: "Сдвиг текста"))
+                HStack {
+                    ForEach([-100, -10, 10, 100], id: \.self) { delta in
+                        Button(delta.formatted(.number.sign(strategy: .always()))) {
+                            offset.wrappedValue += Double(delta)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                Button(String(localized: "Сбросить сдвиг")) { offset.wrappedValue = 0 }
+                    .disabled(offset.wrappedValue == 0)
             } header: {
                 Text(String(localized: "Текст спешит или опаздывает"))
             } footer: {
@@ -1141,8 +1224,14 @@ private struct NoLyricsSettings: View {
             }
 
             Section {
+                if settings.playerChoice != .appleMusic {
+                    Toggle(String(localized: "Показывать очередь, если текста нет"), isOn: $settings.queueWithoutLyrics)
+                    Toggle(String(localized: "Следующий трек в конце песни"), isOn: $settings.showUpNext)
+                }
                 Toggle(String(localized: "Скрывать «Текст не найден»"), isOn: $settings.hideNotFoundNotice)
                 Toggle(String(localized: "Скрывать несинхронный текст"), isOn: $settings.hideStaticLyrics)
+                Toggle(String(localized: "Прокручивать текст без таймингов"), isOn: $settings.scrollUnsynced)
+                    .disabled(settings.hideStaticLyrics)
             } footer: {
                 Text(String(localized: "Вместо сообщения или статичного текста остаётся только фон. В горизонтальном режиме кнопки тоже прячутся; касание возвращает их."))
             }

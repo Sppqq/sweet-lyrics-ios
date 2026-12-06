@@ -68,10 +68,23 @@ final class AppSettings {
     var spotifyClientID: String { didSet { defaults.set(spotifyClientID, forKey: Keys.clientID) } }
     var spicyLyricsKey: String { didSet { defaults.set(spicyLyricsKey, forKey: Keys.spicyKey) } }
     /// Shifts lyrics against the playback clock, in milliseconds. Positive = lyrics earlier.
+    static let timingOffsetLimit = 5000.0
+    private var songOffsets: [String: Double]
+
+    func songOffset(for uri: String) -> Double { songOffsets[uri] ?? 0 }
+
+    func setSongOffset(_ value: Double, for uri: String) {
+        guard value.isFinite else { return }
+        let offset = clamp(value.rounded(), -Self.timingOffsetLimit, Self.timingOffsetLimit)
+        songOffsets[uri] = offset == 0 ? nil : offset
+        defaults.set(songOffsets, forKey: Keys.songOffsets)
+    }
+
     var timingOffsetMs: Double { didSet { defaults.set(timingOffsetMs, forKey: Keys.offset) } }
     var fontSize: Double { didSet { defaults.set(fontSize, forKey: Keys.fontSize) } }
     var blurInactiveLines: Bool { didSet { defaults.set(blurInactiveLines, forKey: Keys.blur) } }
     var dynamicBackground: Bool { didSet { defaults.set(dynamicBackground, forKey: Keys.background) } }
+    var romanizationBelow: Bool { didSet { defaults.set(romanizationBelow, forKey: Keys.romanizationBelow) } }
     var showRomanization: Bool { didSet { defaults.set(showRomanization, forKey: Keys.romanization) } }
     var useLRCLibFallback: Bool { didSet { defaults.set(useLRCLibFallback, forKey: Keys.lrclib) } }
     var keepScreenOn: Bool { didSet { defaults.set(keepScreenOn, forKey: Keys.keepScreenOn) } }
@@ -183,6 +196,10 @@ final class AppSettings {
     /// `ArtworkBackground.rawValue`: what flows behind the big cover.
     var artworkBackground: String { didSet { defaults.set(artworkBackground, forKey: Keys.artworkBackground) } }
     /// Full-screen Canvas with the big cover hidden, when the track has a video.
+    var motionArtwork: Bool { didSet { defaults.set(motionArtwork, forKey: Keys.motionArtwork) } }
+    var motionArtworkBackground: Bool { didSet { defaults.set(motionArtworkBackground, forKey: Keys.motionArtworkBackground) } }
+    var motionArtworkStage: Bool { didSet { defaults.set(motionArtworkStage, forKey: Keys.motionArtworkStage) } }
+    var preferCanvas: Bool { didSet { defaults.set(preferCanvas, forKey: Keys.preferCanvas) } }
     var artworkCanvas: Bool { didSet { defaults.set(artworkCanvas, forKey: Keys.artworkCanvas) } }
     /// One synced line under the big cover.
     var artworkLyricLine: Bool { didSet { defaults.set(artworkLyricLine, forKey: Keys.artworkLyricLine) } }
@@ -235,7 +252,8 @@ final class AppSettings {
     /// Duet Line Padding: each singer's lines lean toward their side, so duets read as two columns.
     var duetLinePadding: Bool { didSet { defaults.set(duetLinePadding, forKey: Keys.duetLinePadding) } }
     /// Join Split Words: a word sung in evenly paced parts is shown and filled as one word.
-    var joinSplitWords: Bool { didSet { defaults.set(joinSplitWords, forKey: Keys.joinSplitWords) } }
+    var splitWordMode: SplitWordMode { didSet { defaults.set(splitWordMode.rawValue, forKey: Keys.splitWordMode) } }
+    var keepSyllablePace: Bool { didSet { defaults.set(keepSyllablePace, forKey: Keys.keepSyllablePace) } }
     /// Minimal Lyrics Mode: lines fade out once sung, lines to come wait a little smaller.
     var minimalLyricsMode: Bool { didSet { defaults.set(minimalLyricsMode, forKey: Keys.minimalLyricsMode) } }
     /// In Minimal Lyrics Mode a line that ends while one above it is still sung stays, dimmed.
@@ -256,6 +274,12 @@ final class AppSettings {
     /// Spicy Lyrics' "Refined Credits": quiet type under the last line instead of the old credit lines.
     var refinedCredits: Bool { didSet { defaults.set(refinedCredits, forKey: Keys.refinedCredits) } }
     /// A song ending on a duet line sung from the right keeps its credits on that side.
+    var pinnedCredits: String { didSet { defaults.set(pinnedCredits, forKey: Keys.pinnedCredits) } }
+    var scrollToActive: Bool { didSet { defaults.set(scrollToActive, forKey: Keys.scrollToActive) } }
+    var queueWithoutLyrics: Bool { didSet { defaults.set(queueWithoutLyrics, forKey: Keys.queueWithoutLyrics) } }
+    var releaseYearPlacement: String { didSet { defaults.set(releaseYearPlacement, forKey: Keys.releaseYearPlacement) } }
+    var showUpNext: Bool { didSet { defaults.set(showUpNext, forKey: Keys.showUpNext) } }
+    var scrollUnsynced: Bool { didSet { defaults.set(scrollUnsynced, forKey: Keys.scrollUnsynced) } }
     var creditsFollowLastLine: Bool { didSet { defaults.set(creditsFollowLastLine, forKey: Keys.creditsFollowLastLine) } }
     /// × the brightness of the translation under a line.
     var translationBrightness: Double { didSet { defaults.set(translationBrightness, forKey: Keys.translationBrightness) } }
@@ -339,6 +363,10 @@ final class AppSettings {
             Keys.hiddenLyricsView: HiddenLyricsView.background.rawValue,
             Keys.artworkLyricLine: true,
             Keys.artworkCanvas: false,
+            Keys.motionArtwork: true,
+            Keys.motionArtworkBackground: true,
+            Keys.motionArtworkStage: true,
+            Keys.preferCanvas: false,
             Keys.nebulaColors: NebulaColors.cover.rawValue,
             Keys.nebulaStars: true,
             Keys.nebulaBrightness: 1.0,
@@ -377,6 +405,12 @@ final class AppSettings {
             Keys.backgroundStyle: BackgroundStyle.dynamic.rawValue,
             Keys.seekFadeCompensation: true,
             Keys.creditsFollowLastLine: false,
+            Keys.pinnedCredits: "off",
+            Keys.scrollToActive: true,
+            Keys.scrollUnsynced: false,
+            Keys.queueWithoutLyrics: false,
+            Keys.showUpNext: true,
+            Keys.releaseYearPlacement: "off",
             Keys.translationBrightness: 1.0,
             Keys.backgroundSaturation: 1.0,
             Keys.canvasBrightness: 1 - Self.defaultBackgroundDim - 0.15,
@@ -392,10 +426,13 @@ final class AppSettings {
         ])
         spotifyClientID = defaults.string(forKey: Keys.clientID) ?? ""
         spicyLyricsKey = defaults.string(forKey: Keys.spicyKey) ?? ""
+        let offsets = defaults.dictionary(forKey: Keys.songOffsets) as? [String: Double] ?? [:]
+        songOffsets = offsets.filter { $0.value.isFinite && abs($0.value) <= Self.timingOffsetLimit }
         timingOffsetMs = defaults.double(forKey: Keys.offset)
         fontSize = defaults.double(forKey: Keys.fontSize)
         blurInactiveLines = defaults.bool(forKey: Keys.blur)
         dynamicBackground = defaults.bool(forKey: Keys.background)
+        romanizationBelow = defaults.bool(forKey: Keys.romanizationBelow)
         showRomanization = defaults.bool(forKey: Keys.romanization)
         useLRCLibFallback = defaults.bool(forKey: Keys.lrclib)
         keepScreenOn = defaults.bool(forKey: Keys.keepScreenOn)
@@ -438,6 +475,10 @@ final class AppSettings {
         hiddenLyricsView = defaults.string(forKey: Keys.hiddenLyricsView) ?? HiddenLyricsView.background.rawValue
         artworkLyricLine = defaults.bool(forKey: Keys.artworkLyricLine)
         artworkCanvas = defaults.bool(forKey: Keys.artworkCanvas)
+        motionArtwork = defaults.bool(forKey: Keys.motionArtwork)
+        motionArtworkBackground = defaults.bool(forKey: Keys.motionArtworkBackground)
+        motionArtworkStage = defaults.bool(forKey: Keys.motionArtworkStage)
+        preferCanvas = defaults.bool(forKey: Keys.preferCanvas)
         nebulaColors = defaults.string(forKey: Keys.nebulaColors) ?? NebulaColors.cover.rawValue
         nebulaStars = defaults.bool(forKey: Keys.nebulaStars)
         nebulaBrightness = defaults.double(forKey: Keys.nebulaBrightness)
@@ -465,7 +506,9 @@ final class AppSettings {
         earlyScroll = defaults.bool(forKey: Keys.earlyScroll)
         earlyScrollMs = defaults.double(forKey: Keys.earlyScrollMs)
         refinedCredits = defaults.bool(forKey: Keys.refinedCredits)
-        joinSplitWords = defaults.bool(forKey: Keys.joinSplitWords)
+        splitWordMode = defaults.string(forKey: Keys.splitWordMode).flatMap(SplitWordMode.init(rawValue:))
+            ?? (defaults.bool(forKey: Keys.joinSplitWords) ? .steady : .off)
+        keepSyllablePace = defaults.bool(forKey: Keys.keepSyllablePace)
         smoothScrolling = defaults.bool(forKey: Keys.smoothScrolling)
         syncedLyricsCacheDays = Self.syncedLyricsCacheDaysStored
         duetLinePadding = defaults.bool(forKey: Keys.duetLinePadding)
@@ -480,6 +523,12 @@ final class AppSettings {
         backgroundStyle = (BackgroundStyle.offered.contains(storedStyle) ? storedStyle : .dynamic).rawValue
         seekFadeCompensation = defaults.bool(forKey: Keys.seekFadeCompensation)
         creditsFollowLastLine = defaults.bool(forKey: Keys.creditsFollowLastLine)
+        pinnedCredits = defaults.string(forKey: Keys.pinnedCredits) ?? "off"
+        scrollToActive = defaults.bool(forKey: Keys.scrollToActive)
+        scrollUnsynced = defaults.bool(forKey: Keys.scrollUnsynced)
+        queueWithoutLyrics = defaults.bool(forKey: Keys.queueWithoutLyrics)
+        showUpNext = defaults.bool(forKey: Keys.showUpNext)
+        releaseYearPlacement = defaults.string(forKey: Keys.releaseYearPlacement) ?? "off"
         translationBrightness = defaults.double(forKey: Keys.translationBrightness)
         backgroundSaturation = defaults.double(forKey: Keys.backgroundSaturation)
         lyricsFrameRate = defaults.double(forKey: Keys.lyricsFrameRate)
@@ -568,13 +617,18 @@ final class AppSettings {
         earlyScroll = false
         earlyScrollMs = 250
         refinedCredits = true
-        joinSplitWords = false
+        splitWordMode = .off
+        keepSyllablePace = false
         smoothScrolling = true
         duetLinePadding = true
         minimalLyricsMode = false
         keepOverlappingLines = true
         seekFadeCompensation = true
         creditsFollowLastLine = false
+        pinnedCredits = "off"
+        scrollToActive = true
+        scrollUnsynced = false
+        romanizationBelow = false
     }
 
     /// The translation's own look (its page in settings).
@@ -645,10 +699,12 @@ final class AppSettings {
         static let clientID = "spotifyClientID"
         static let spicyKey = "spicyLyricsKey"
         static let offset = "timingOffsetMs"
+        static let songOffsets = "songTimingOffsetsMs"
         static let fontSize = "fontSize"
         static let blur = "blurInactiveLines"
         static let background = "dynamicBackground"
         static let romanization = "showRomanization"
+        static let romanizationBelow = "romanizationBelow"
         static let lrclib = "useLRCLibFallback"
         static let keepScreenOn = "keepScreenOn"
         static let autoHide = "autoHideControls"
@@ -686,6 +742,10 @@ final class AppSettings {
         static let hiddenLyricsView = "hiddenLyricsView"
         static let artworkLyricLine = "artworkLyricLine"
         static let artworkCanvas = "artworkCanvas"
+        static let motionArtwork = "motionArtwork"
+        static let motionArtworkBackground = "motionArtworkBackground"
+        static let motionArtworkStage = "motionArtworkStage"
+        static let preferCanvas = "preferCanvas"
         static let nebulaColors = "nebulaColors"
         static let nebulaStars = "nebulaStars"
         static let nebulaBrightness = "nebulaBrightness"
@@ -716,6 +776,8 @@ final class AppSettings {
         static let earlyScrollMs = "earlyScrollMs"
         static let refinedCredits = "refinedCredits"
         static let joinSplitWords = "joinSplitWords"
+        static let splitWordMode = "splitWordMode"
+        static let keepSyllablePace = "keepSyllablePace"
         static let smoothScrolling = "smoothScrolling"
         static let syncedLyricsCacheDays = "syncedLyricsCacheDays"
         static let duetLinePadding = "duetLinePadding"
@@ -728,6 +790,12 @@ final class AppSettings {
         static let backgroundStyle = "backgroundStyle"
         static let seekFadeCompensation = "seekFadeCompensation"
         static let creditsFollowLastLine = "creditsFollowLastLine"
+        static let pinnedCredits = "pinnedCredits"
+        static let scrollToActive = "scrollToActive"
+        static let scrollUnsynced = "scrollUnsynced"
+        static let queueWithoutLyrics = "queueWithoutLyrics"
+        static let showUpNext = "showUpNext"
+        static let releaseYearPlacement = "releaseYearPlacement"
         static let translationBrightness = "translationBrightness"
         static let backgroundSaturation = "backgroundSaturation"
         static let lyricsFrameRate = "lyricsFrameRate"

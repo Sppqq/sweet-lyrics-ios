@@ -47,7 +47,39 @@ enum Romanizer {
             result = text.applyingTransform(.toLatin, reverse: false)
         }
         guard let result, !result.trimmingCharacters(in: .whitespaces).isEmpty else { return text }
-        return result
+        guard result != text else { return text }
+        return sentenceCase(result, source: text)
+    }
+
+    private static let sentenceSeparators = CharacterSet(charactersIn: ".!?。！？")
+    private static let sentenceBoundary = #"[.!?。！？]+"#
+
+    private static func sentenceCase(_ reading: String, source: String) -> String {
+        let start = source.components(separatedBy: sentenceSeparators).map { part in
+            part.first(where: \.isLetter).map { !$0.unicodeScalars.allSatisfy(\.isASCII) } ?? false
+        }
+        guard let regex = try? NSRegularExpression(pattern: sentenceBoundary) else { return reading }
+        let matches = regex.matches(in: reading, range: NSRange(reading.startIndex..., in: reading))
+        let ranges = matches.compactMap { Range($0.range, in: reading) }
+        guard start.count == ranges.count + 1 else {
+            // Different punctuation is produced by some system transforms. Respect the source's first word.
+            return start.first == true ? uppercasingFirstLetter(in: reading) : reading
+        }
+        var result = ""
+        var cursor = reading.startIndex
+        for (index, range) in ranges.enumerated() {
+            let part = String(reading[cursor..<range.lowerBound])
+            result += start[index] ? uppercasingFirstLetter(in: part) : part
+            result += reading[range]
+            cursor = range.upperBound
+        }
+        let tail = String(reading[cursor...])
+        return result + (start.last == true ? uppercasingFirstLetter(in: tail) : tail)
+    }
+
+    private static func uppercasingFirstLetter(in text: String) -> String {
+        guard let index = text.firstIndex(where: \.isLetter) else { return text }
+        return text[..<index] + text[index].uppercased() + text[text.index(after: index)...]
     }
 
     /// Everyday transliteration ("Vremya shest utra"), not the system's scholarly ISO 9
@@ -106,7 +138,9 @@ enum Romanizer {
         }
         if cursor < string.length { pieces.append(string.substring(from: cursor)) }
         return pieces.joined(separator: " ")
-            .replacingOccurrences(of: "  ", with: " ")
+            .replacingOccurrences(of: #"\s*([-‐‑'’])\s*"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+([,.!?、。！？])"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
 }
